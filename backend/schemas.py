@@ -110,3 +110,27 @@ class ListingModeration(BaseModel):
 class ReportModeration(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["open","resolved","dismissed"]
+
+
+class RoommateProfileInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    city: str = Field(default="",max_length=80)
+    budget_max: int | None = Field(default=None,gt=0,le=1000000)
+    schedule: Literal["early","late","flexible"] = "flexible"
+    cleanliness: Literal["structured","relaxed","flexible"] = "flexible"
+    quiet: Literal["quiet","social","flexible"] = "flexible"
+
+    @field_validator("city")
+    @classmethod
+    def city_only(cls,v):
+        v=" ".join(v.split())
+        if any(not (char.isalpha() or char in " -'’") for char in v):
+            raise ValueError("Enter a city only, not an address or contact information")
+        return v
+
+    @model_validator(mode="after")
+    def opt_in_city(self):
+        if self.enabled and (len(self.city)<2 or not any(char.isalpha() for char in self.city)):
+            raise ValueError("Enter your preferred city before enabling roommate matching")
+        return self

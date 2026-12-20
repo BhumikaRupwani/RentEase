@@ -143,3 +143,41 @@
 .compare-tray{position:fixed;left:0;right:0;bottom:0;z-index:12}
 body:has(.compare-tray){padding-bottom:100px}
 @media(max-width:700px){body:has(.compare-tray){padding-bottom:160px}}
+
+/* V0.4 community and activity features */
+.owner-dashboard-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.privacy-callout{display:flex;gap:14px;align-items:flex-start;background:#eaf0e5;color:#345943;border:1px solid #d7e3d1;border-radius:10px;padding:16px 18px;margin:0 0 22px}
+.privacy-callout>svg{flex:none;margin-top:2px}.privacy-callout p{font-size:13px;line-height:1.6;margin-top:5px}
+.success-banner{display:flex;align-items:center;gap:7px;background:#eaf3e6;border:1px solid #d5e6ce;border-radius:8px;color:#376548;padding:12px;margin-bottom:14px;font-size:13px}
+.roommate-layout{display:grid;grid-template-columns:minmax(270px,390px) minmax(0,1fr);gap:24px;align-items:start}
+.community-panel{border:1px solid var(--line);border-radius:12px;background:#fff;padding:20px}
+.community-panel h3{font-size:18px;margin:0 0 18px;color:var(--green)}
+.consent-toggle{display:flex!important;align-items:center;gap:10px!important;background:#f0f5eb;padding:12px;border:1px solid #dbe4d7;border-radius:8px}
+.consent-toggle input{width:17px!important;height:17px!important;flex:none;accent-color:var(--green)}
+.consent-toggle span{font-size:13px;font-weight:600}
+.community-section-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:3px 0 15px}
+.community-section-heading h3{color:var(--green);font-size:19px}.community-section-heading span{font-size:12px;color:var(--muted)}
+.community-empty{display:grid;justify-items:center;text-align:center;gap:12px;border:1px dashed #b9cbb9;background:#fff;border-radius:10px;padding:48px 22px;color:#54725a}
+.community-empty h3{font-size:17px;color:var(--green)}.community-empty p{color:var(--muted);max-width:390px;font-size:13px;line-height:1.6}
+.community-note{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 13px}
+.roommate-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px}
+.roommate-card{padding:17px}.roommate-card-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.anonymous-avatar{display:flex;justify-content:center;align-items:center;width:42px;height:42px;flex:none;background:#e7eee1;border-radius:50%;color:var(--green)}
+.roommate-card-heading>div{flex:1}.roommate-card h4{font-size:15px;color:var(--green);margin-bottom:3px}.roommate-card-heading p{font-size:12px;color:var(--muted)}
+.match-pill{color:#3e6f49;background:#e6f0df;border:1px solid #d6e6ce;border-radius:16px;padding:5px 8px;font-size:11px;font-weight:700;white-space:nowrap}
+.roommate-card dl{display:grid;gap:8px;margin:15px 0;font-size:12px}.roommate-card dl>div{display:flex;justify-content:space-between;gap:9px;padding-bottom:8px;border-bottom:1px solid #edf0ea}
+.roommate-card dt{color:var(--muted)}.roommate-card dd{text-align:right;font-weight:600;color:var(--green);margin:0}
+.analytics-back{display:inline-flex;align-items:center;gap:6px;margin:0 0 15px}.analytics-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px;margin-bottom:18px}
+.metric-card{position:relative;display:grid;gap:10px}.metric-card>span{color:var(--muted);font-size:13px;padding-right:22px}.metric-card>svg{position:absolute;right:17px;top:20px;color:#6c886d}.metric-card>strong{color:var(--green);font-size:32px}
+.visit-summary{margin-bottom:18px}.visit-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.visit-metrics>div{background:#f1f4eb;padding:14px;border-radius:7px;display:grid;gap:8px}.visit-metrics span{font-size:13px;color:var(--muted)}.visit-metrics strong{font-size:25px;color:var(--green)}
+.analytics-scroll{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:8px}.analytics-scroll table{width:100%;border-collapse:collapse;min-width:770px;text-align:left;font-size:13px}
+.analytics-scroll th,.analytics-scroll td{padding:13px 11px;border-bottom:1px solid var(--line);white-space:nowrap}.analytics-scroll thead th{background:#eaf0e4;color:var(--green)}.analytics-scroll tbody th{white-space:normal;min-width:165px}.analytics-scroll tr:last-child>*{border-bottom:0}
+.notification-bell{position:relative;flex-shrink:0}.notification-bell.active{color:var(--green);background:#e7eee1}.notification-badge{position:absolute;top:-5px;right:-4px;min-width:17px;height:17px;display:grid;place-items:center;background:#42694e;color:#fff;border:1px solid #fff;font-size:10px;font-weight:700;border-radius:12px;padding:0 3px}
+.notification-list{display:grid;gap:11px}.notification-item{display:flex;gap:14px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;background:white;padding:17px}.notification-unread{border-color:#a3baa1;background:#f3f7ef}
+.notification-icon{display:grid;place-items:center;width:43px;height:43px;flex:none;border-radius:10px;background:#e6eee0;color:var(--green)}
+.notification-content{flex:1;min-width:0}.notification-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--green)}.unread-label{font-size:10px;color:#426549;background:#dcebd6;border-radius:11px;padding:3px 8px;font-weight:700}
+.notification-content p{font-size:13px;margin:5px 0;overflow-wrap:anywhere}.notification-content small{font-size:11px;color:var(--muted)}.notification-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:1050px){.header-inner{gap:12px}.header-actions{gap:8px}.nav-link{font-size:12px;gap:5px}}
+@media(max-width:850px){.roommate-layout{grid-template-columns:minmax(0,1fr)}.community-panel{padding:16px}.analytics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.notification-item{flex-wrap:wrap}.notification-actions{padding-left:57px;justify-content:flex-start;flex-basis:100%}}
+@media(max-width:550px){.owner-dashboard-actions{justify-content:flex-start}.analytics-grid{gap:8px}.metric-card{padding:13px}.metric-card>svg{right:13px;top:13px}.metric-card>strong{font-size:27px}.visit-metrics{gap:6px}.visit-metrics>div{padding:10px}.visit-metrics span{font-size:11px}.visit-metrics strong{font-size:20px}.privacy-callout{padding:12px}.notification-item{padding:12px;gap:8px}.notification-actions{padding-left:0}.notification-icon{width:35px;height:35px}.notification-title strong{font-size:14px}.header-actions{gap:6px}.notification-badge{right:-2px}}

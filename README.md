@@ -94,6 +94,16 @@ Owners can explicitly reconfirm availability; creating a listing or changing its
 
 Users can block and unblock contacts; blocking prevents new direct messages and visit requests between the two accounts in either direction while retaining existing conversation history. Blocking also cancels pending or accepted visits between the two accounts; unblocking does not restore cancelled visits. Listing reports and administrative moderation remain available. Always arrange a safe in-person viewing, verify the property and owner independently, and avoid paying before checking the accommodation. Do not disclose sensitive personal or financial information through chat.
 
+## V0.4: roommate discovery, owner insights and notifications
+
+Seeker accounts can opt in to anonymous roommate discovery, using a preferred city, budget and lifestyle preferences. Matching is a deterministic compatibility heuristic, not AI, a background check, or a recommendation about personal safety. Profiles are hidden by default and can be opted out of. No names, emails, phone numbers, exact addresses or public contact links are displayed; roommate-to-roommate messaging is not part of this release. Owners cannot browse seeker roommate profiles.
+
+The owner analytics view shows aggregate activity on an owner's own listings, including saves, conversations and visit requests by status. These are actual application records, not page-view tracking, revenue estimates or fabricated analytics.
+
+In-app notifications cover new messages and visit activity. They are account-private, persist in the database, and can be marked read. There are no SMS, email or paid push services. Notifications begin with new events after the upgrade; older history remains accessible through messages and visits.
+
+The same-origin deployment adds security headers and prevents shared caching of API responses. These are useful baseline protections but do not constitute a formal penetration test.
+
 ## Test
 
 ```bash
@@ -102,7 +112,7 @@ python -m pytest backend/tests -q
 cd frontend && npm ci && npm run build
 ```
 
-Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1, V0.2 and V0.3 journeys. Do not run it against real property or user data.
+Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1, V0.2, V0.3 and V0.4 journeys. Do not run it against real property or user data.
 
 ## Deployment
 
@@ -116,6 +126,6 @@ To deploy: open [Render Blueprint setup](https://dashboard.render.com/blueprint/
 
 MVP: registration/login, owner and seeker workflows, listing management, multiple photos, search and filtering, maps, saved rooms, private conversations, visit requests and vacancy management.
 
-V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. V0.3 adds room comparison, a monthly and move-in budget calculator, confirmed availability, optional owner-provided recurring expenses, and contact blocking. Before a genuine public launch: verified owner identity and operational moderation; stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. Roommate matching and additional notifications remain future work.
+V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. V0.3 adds room comparison, a monthly and move-in budget calculator, confirmed availability, optional owner-provided recurring expenses, and contact blocking. Before a genuine public launch: verified owner identity and operational moderation; stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. V0.4 adds anonymous, opt-in roommate discovery, owner-only analytics and private database-backed notifications. Roommate-to-roommate contact and external notification channels remain future work.
 
 No real properties, tenants, reviews or verification claims are implied by the sample data.

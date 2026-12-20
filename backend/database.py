@@ -76,6 +76,24 @@ def init_db():
         """CREATE TABLE IF NOT EXISTS user_blocks (
             blocker_id BIGINT NOT NULL REFERENCES users(id), blocked_id BIGINT NOT NULL REFERENCES users(id),
             created_at TEXT NOT NULL, CHECK(blocker_id<>blocked_id), PRIMARY KEY(blocker_id,blocked_id))""",
+        # V0.4: new tables, no backfills or changes to existing account data.
+        """CREATE TABLE IF NOT EXISTS roommate_profiles (
+            user_id BIGINT PRIMARY KEY REFERENCES users(id), profile_id TEXT UNIQUE NOT NULL,
+            enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), city TEXT NOT NULL, city_key TEXT NOT NULL,
+            budget_max INTEGER CHECK(budget_max > 0), schedule TEXT NOT NULL, cleanliness TEXT NOT NULL,
+            quiet TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+        f"""CREATE TABLE IF NOT EXISTS notifications (
+            id {pk}, user_id BIGINT NOT NULL REFERENCES users(id),
+            kind TEXT NOT NULL CHECK(kind IN ('message','visit_requested','visit_updated')),
+            message TEXT NOT NULL, conversation_id BIGINT REFERENCES conversations(id),
+            visit_id BIGINT REFERENCES visits(id), created_at TEXT NOT NULL, read_at TEXT,
+            CHECK((kind='message' AND conversation_id IS NOT NULL AND visit_id IS NULL)
+               OR (kind IN ('visit_requested','visit_updated') AND visit_id IS NOT NULL AND conversation_id IS NULL)))""",
+        "CREATE INDEX IF NOT EXISTS idx_roommate_city ON roommate_profiles(city_key,enabled)",
+        "CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,id)",
+        "CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(user_id,read_at)",
+        "CREATE INDEX IF NOT EXISTS idx_favorites_listing ON favorites(listing_id)",
+        "CREATE INDEX IF NOT EXISTS idx_visits_listing ON visits(listing_id,status)",
         "CREATE INDEX IF NOT EXISTS idx_listings_city ON listings(city,status)",
         "CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id,id)",
         "CREATE INDEX IF NOT EXISTS idx_visits_seeker ON visits(seeker_id,owner_id)",

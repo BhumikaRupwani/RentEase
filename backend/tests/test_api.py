@@ -396,6 +396,158 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((statuses[vid],statuses[accepted_id]),("cancelled","cancelled"))
         self.assertEqual(c.post("/api/v1/visits",json=visit,headers=self.seeker).status_code,201)
 
+
+    def test_v4_roommate_matching_opt_in_and_privacy(self):
+        c=self.client
+        profile="/api/v1/roommate/profile"; matches="/api/v1/roommate/matches"
+        fixture={"enabled":True,"city":"Fixture City","budget_max":6000,"schedule":"early",
+                 "cleanliness":"structured","quiet":"quiet"}
+        first=self.signup("RoommateAlpha","seeker")
+        second=self.signup("RoommateBeta","seeker")
+        third=self.signup("RoommateGamma","seeker")
+        for route in (profile,matches):
+            self.assertEqual(c.get(route).status_code,401)
+            for actor in (self.owner,self.admin):
+                self.assertEqual(c.get(route,headers=actor).status_code,403)
+        self.assertEqual(c.post(profile,json=fixture,headers=self.owner).status_code,403)
+        self.assertFalse(c.get(profile,headers=first).json()["enabled"])
+        self.assertEqual(c.get(matches,headers=first).json(),[])
+        for bad in ({"city":""},{"city":"test@example.invalid"},{"city":"1234567890"},{"city":"https://fixture.invalid"},
+                    {"budget_max":0},{"schedule":"unknown"},{"email":"fake@example.invalid"}):
+            self.assertEqual(c.post(profile,json={**fixture,**bad},headers=first).status_code,422)
+        saved=c.post(profile,json=fixture,headers=first)
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(saved.json(),fixture)
+        self.assertEqual(c.get(matches,headers=first).json(),[])
+        c.post(profile,json={**fixture,"city":"fixture   city"},headers=second)
+        c.post(profile,json={**fixture,"city":"Different Fixture City"},headers=third)
+        result=c.get(matches,headers=first).json()
+        self.assertEqual(len(result),1)
+        first_match=result[0]
+        self.assertEqual(set(first_match),{"profile_id","city","budget_max","schedule","cleanliness","quiet","match_score","match_reasons"})
+        self.assertEqual(first_match["match_score"],100)
+        self.assertRegex(first_match["profile_id"],r"^[a-f0-9]{32}$")
+        self.assertIn("Same preferred city",first_match["match_reasons"])
+        self.assertEqual(c.get(matches,headers=third).json(),[])
+        c.post(profile,json={**fixture,"schedule":"late","cleanliness":"relaxed","quiet":"social","budget_max":None},headers=third)
+        result=c.get(matches,headers=first).json()
+        self.assertEqual(len(result),2)
+        self.assertGreater(result[0]["match_score"],result[1]["match_score"])
+        self.assertIsNone(result[1]["budget_max"])
+        # Opt-out is immediate without deleting preferences; no stable identifier
+        # survives disable/re-enable and no profile can be found by account ID.
+        c.post(profile,json={**fixture,"enabled":False},headers=second)
+        self.assertFalse(c.get(profile,headers=second).json()["enabled"])
+        self.assertEqual(c.get(matches,headers=second).json(),[])
+        self.assertNotIn(first_match["profile_id"],[r["profile_id"] for r in c.get(matches,headers=first).json()])
+        c.post(profile,json=fixture,headers=second)
+        after=c.get(matches,headers=first).json()[0]
+        self.assertNotEqual(after["profile_id"],first_match["profile_id"])
+        self.assertEqual(after["match_score"],100)
+        init_db()
+        self.assertEqual(c.get(profile,headers=first).json(),fixture)
+        self.assertEqual(c.get(matches,headers=first).json()[0]["profile_id"],after["profile_id"])
+
+    def test_v4_owner_analytics_isolation(self):
+        c=self.client; route="/api/v1/owner/analytics"
+        owner=self.signup("AnalyticsOwner","owner")
+        seeker=self.signup("AnalyticsSeeker","seeker")
+        self.assertEqual(c.get(route).status_code,401)
+        for actor in (seeker,self.admin):
+            self.assertEqual(c.get(route,headers=actor).status_code,403)
+        empty=c.get(route,headers=owner).json()
+        self.assertEqual(empty["total_listings"],0)
+        self.assertEqual(empty["listings"],[])
+        room=c.post("/api/v1/listings",json={**self.listing,"city":"Analytics Fixture"},headers=owner).json()
+        other=c.post("/api/v1/listings",json={**self.listing,"city":"Analytics Fixture"},headers=self.outsider).json()
+        lid=room["id"]
+        self.assertEqual(c.post(f"/api/v1/favorites/{lid}",headers=seeker).status_code,200)
+        self.assertEqual(c.post(f"/api/v1/favorites/{lid}",headers=self.seeker).status_code,200)
+        conv={"listing_id":lid}
+        c.post("/api/v1/conversations",json=conv,headers=seeker)
+        c.post("/api/v1/conversations",json=conv,headers=self.seeker)
+        visit={"listing_id":lid,"scheduled_at":(datetime.now(timezone.utc)+timedelta(days=2)).isoformat(),"note":"Fixture"}
+        pending=c.post("/api/v1/visits",json=visit,headers=seeker).json()["id"]
+        completed=c.post("/api/v1/visits",json=visit,headers=seeker).json()["id"]
+        accepted=c.post("/api/v1/visits",json=visit,headers=self.seeker).json()["id"]
+        c.patch(f"/api/v1/visits/{completed}",json={"status":"accepted"},headers=owner)
+        c.patch(f"/api/v1/visits/{completed}",json={"status":"completed"},headers=owner)
+        c.patch(f"/api/v1/visits/{accepted}",json={"status":"accepted"},headers=owner)
+        result=c.get(route,headers=owner).json()
+        self.assertEqual(result["total_listings"],1)
+        self.assertEqual(result["active_listings"],1)
+        self.assertEqual(result["available_beds"],2)
+        self.assertEqual(result["total_favorites"],2)
+        self.assertEqual(result["total_conversations"],2)
+        self.assertEqual(result["total_visits"],3)
+        self.assertEqual((result["pending_visits"],result["accepted_visits"],result["completed_visits"]),(1,1,1))
+        self.assertEqual([r["id"] for r in result["listings"]],[lid])
+        row=result["listings"][0]
+        self.assertEqual((row["favorites"],row["conversations"],row["visits"]),(2,2,3))
+        self.assertNotIn(other["id"],[r["id"] for r in result["listings"]])
+        self.assertNotIn(lid,[r["id"] for r in c.get(route,headers=self.outsider).json()["listings"]])
+        self.assertFalse(any(key in str(result) for key in ("@test.example","sender_id","seeker_name","email","password_hash")))
+        c.patch(f"/api/v1/listings/{lid}",json={"status":"inactive"},headers=owner)
+        after=c.get(route,headers=owner).json()
+        self.assertEqual((after["active_listings"],after["available_beds"],after["total_visits"]),(0,0,3))
+
+    def test_v4_notification_privacy_and_state(self):
+        c=self.client; route="/api/v1/notifications"
+        owner=self.signup("NotifyOwner","owner")
+        seeker=self.signup("NotifySeeker","seeker")
+        owner_id=c.get("/api/v1/auth/me",headers=owner).json()["id"]
+        self.assertEqual(c.get(route).status_code,401)
+        self.assertEqual(c.get(route,headers=owner).json(),[])
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json(),{"count":0})
+        room=c.post("/api/v1/listings",json={**self.listing,"city":"Notification Fixture"},headers=owner).json()
+        lid=room["id"]
+        cid=c.post("/api/v1/conversations",json={"listing_id":lid},headers=seeker).json()["id"]
+        msg_path=f"/api/v1/conversations/{cid}/messages"
+        self.assertEqual(c.post(msg_path,json={"body":"Private synthetic message body"},headers=seeker).status_code,201)
+        self.assertEqual(c.get(route,headers=seeker).json(),[])
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json(),{"count":1})
+        result=c.get(route,headers=owner).json(); note=result[0]
+        self.assertEqual(set(note),{"id","kind","message","conversation_id","visit_id","created_at","read_at"})
+        self.assertEqual((note["kind"],note["conversation_id"],note["visit_id"],note["read_at"]),("message",cid,None,None))
+        self.assertNotIn("Private synthetic",str(note))
+        read=route+f"/{note['id']}/read"
+        for actor in (seeker,self.admin,self.outsider):
+            self.assertEqual(c.post(read,headers=actor).status_code,404)
+        self.assertEqual(c.post(read,headers=owner).json(),{"status":"ok"})
+        first_read=c.get(route,headers=owner).json()[0]["read_at"]
+        self.assertIsNotNone(first_read)
+        self.assertEqual(c.post(read,headers=owner).status_code,200)
+        self.assertEqual(c.get(route,headers=owner).json()[0]["read_at"],first_read)
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json(),{"count":0})
+        c.post(msg_path,json={"body":"Private reply"},headers=owner)
+        self.assertEqual(c.get(route+"/unread-count",headers=seeker).json(),{"count":1})
+        visit={"listing_id":lid,"scheduled_at":(datetime.now(timezone.utc)+timedelta(days=2)).isoformat(),"note":"Private fixture note"}
+        vid=c.post("/api/v1/visits",json=visit,headers=seeker).json()["id"]
+        visit_note=c.get(route,headers=owner).json()[0]
+        self.assertEqual((visit_note["kind"],visit_note["visit_id"]),("visit_requested",vid))
+        self.assertNotIn("Private fixture note",str(visit_note))
+        c.patch(f"/api/v1/visits/{vid}",json={"status":"accepted"},headers=owner)
+        update=c.get(route,headers=seeker).json()[0]
+        self.assertEqual((update["kind"],update["visit_id"]),("visit_updated",vid))
+        # Blocking cancels existing visits, but blocked attempts emit no events.
+        self.assertEqual(c.post(f"/api/v1/blocks/{owner_id}",headers=seeker).status_code,200)
+        cancelled=c.get(route,headers=owner).json()[0]
+        self.assertEqual((cancelled["kind"],cancelled["visit_id"]),("visit_updated",vid))
+        self.assertEqual(cancelled["message"],"A visit was cancelled.")
+        owner_count=c.get(route+"/unread-count",headers=owner).json()["count"]
+        seeker_count=c.get(route+"/unread-count",headers=seeker).json()["count"]
+        self.assertEqual(c.post(msg_path,json={"body":"Blocked"},headers=seeker).status_code,403)
+        self.assertEqual(c.post(msg_path,json={"body":"Blocked"},headers=owner).status_code,403)
+        self.assertEqual(c.post("/api/v1/visits",json=visit,headers=seeker).status_code,403)
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json()["count"],owner_count)
+        self.assertEqual(c.get(route+"/unread-count",headers=seeker).json()["count"],seeker_count)
+        self.assertEqual(c.post(route+"/read-all",headers=owner).json(),{"status":"ok"})
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json(),{"count":0})
+        self.assertEqual(c.get(route+"/unread-count",headers=seeker).json()["count"],seeker_count)
+        init_db()
+        self.assertEqual(c.get(route,headers=owner).json()[0]["id"],cancelled["id"])
+        self.assertEqual(c.get(route+"/unread-count",headers=owner).json(),{"count":0})
+
 def tearDownModule():
     if test_url and test_url.startswith(("postgres://","postgresql://")):
         with psycopg.connect(test_url,autocommit=True) as setup:

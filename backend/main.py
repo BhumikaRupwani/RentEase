@@ -15,7 +15,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .database import db, init_db, POSTGRES
 from .schemas import (Register, Login, ListingInput, ConversationInput, MessageInput, VisitInput,
-                      VisitStatus, ReportInput, ListingModeration, ReportModeration)
+                      VisitStatus, ReportInput, ListingModeration, ReportModeration, RoommateProfileInput)
 from .security import hash_password, check_password, current_user, require_role, token_for, user_from_token
 from .seed import seed_demo
 from .campuses import load_campuses
@@ -43,7 +43,7 @@ async def lifespan(app):
     bootstrap_admin()
     yield
 
-app=FastAPI(title="RentEase API",version="0.3.0",lifespan=lifespan)
+app=FastAPI(title="RentEase API",version="0.4.0",lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(","),
                    allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
 api=APIRouter(prefix="/api/v1")
@@ -219,6 +219,33 @@ def owner_listings(user=Depends(current_user)):
     with db() as conn:
         return [listing_out(x) for x in conn.all(LISTING_QUERY+" WHERE l.owner_id=? ORDER BY l.updated_at DESC",(user["id"],))]
 
+@api.get("/owner/analytics")
+def owner_analytics(user=Depends(current_user)):
+    require_role(user,"owner")
+    # Independent counts avoid multiplying records through multiple joins.
+    with db() as conn:
+        rows=conn.all("""SELECT l.id,l.title,l.status,l.available_beds,l.is_demo,
+                (SELECT COUNT(*) FROM favorites f WHERE f.listing_id=l.id) AS favorites,
+                (SELECT COUNT(*) FROM conversations c WHERE c.listing_id=l.id) AS conversations,
+                (SELECT COUNT(*) FROM visits v WHERE v.listing_id=l.id) AS visits,
+                (SELECT COUNT(*) FROM visits v WHERE v.listing_id=l.id AND v.status='pending') AS pending_visits,
+                (SELECT COUNT(*) FROM visits v WHERE v.listing_id=l.id AND v.status='accepted') AS accepted_visits,
+                (SELECT COUNT(*) FROM visits v WHERE v.listing_id=l.id AND v.status='completed') AS completed_visits
+                FROM listings l WHERE l.owner_id=? ORDER BY l.updated_at DESC,l.id DESC""",(user["id"],))
+    # Demo listings remain identified; no synthetic metrics are generated.
+    return {
+        "total_listings":len(rows),
+        "active_listings":sum(row["status"]=="active" for row in rows),
+        "available_beds":sum(row["available_beds"] for row in rows if row["status"]=="active"),
+        "total_favorites":sum(row["favorites"] for row in rows),
+        "total_conversations":sum(row["conversations"] for row in rows),
+        "total_visits":sum(row["visits"] for row in rows),
+        "pending_visits":sum(row["pending_visits"] for row in rows),
+        "accepted_visits":sum(row["accepted_visits"] for row in rows),
+        "completed_visits":sum(row["completed_visits"] for row in rows),
+        "listings":rows,
+    }
+
 def listing_values(data):
     vals=data.model_dump()
     vals["amenities"]=json.dumps(vals["amenities"])
@@ -325,6 +352,108 @@ def unfavorite(listing_id:int,user=Depends(current_user)):
     with db() as conn: conn.execute("DELETE FROM favorites WHERE user_id=? AND listing_id=?",(user["id"],listing_id))
     return {"saved":False}
 
+ROOMMATE_FIELDS=("city","budget_max","schedule","cleanliness","quiet")
+
+def roommate_out(row):
+    if not row:
+        return RoommateProfileInput().model_dump()
+    return {"enabled":bool(row["enabled"]),**{key:row[key] for key in ROOMMATE_FIELDS}}
+
+@api.get("/roommate/profile")
+def roommate_profile(user=Depends(current_user)):
+    require_role(user,"seeker")
+    with db() as conn:
+        return roommate_out(conn.one("SELECT * FROM roommate_profiles WHERE user_id=?",(user["id"],)))
+
+@api.post("/roommate/profile")
+def save_roommate_profile(data:RoommateProfileInput,user=Depends(current_user)):
+    require_role(user,"seeker")
+    with db(write=True) as conn:
+        # Opting out removes the old discovery identifier. Opting in again
+        # gets a fresh opaque ID, unrelated to the account or chat identities.
+        row=conn.one("""INSERT INTO roommate_profiles(user_id,profile_id,enabled,city,city_key,budget_max,schedule,cleanliness,quiet,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            profile_id=CASE WHEN roommate_profiles.enabled=0 OR excluded.enabled=0 THEN excluded.profile_id ELSE roommate_profiles.profile_id END,
+            enabled=excluded.enabled,city=excluded.city,city_key=excluded.city_key,budget_max=excluded.budget_max,
+            schedule=excluded.schedule,cleanliness=excluded.cleanliness,quiet=excluded.quiet,updated_at=excluded.updated_at
+        RETURNING *""",
+            (user["id"],uuid.uuid4().hex,int(data.enabled),data.city,data.city.casefold(),data.budget_max,
+             data.schedule,data.cleanliness,data.quiet,now()))
+        return roommate_out(row)
+
+def roommate_match_score(own,other):
+    """Illustrative agreement score based on disclosed choices, not personal traits."""
+    points=25 # exact case-normalized city match is required
+    possible=25
+    reasons=["Same preferred city"]
+    for field,label in (("schedule","sleep schedule"),("cleanliness","cleanliness preferences"),("quiet","quiet/social preferences")):
+        possible+=20
+        if own[field]!="flexible" and own[field]==other[field]:
+            points+=20
+            reasons.append(f"Same {label}")
+        elif "flexible" in (own[field],other[field]):
+            points+=10
+            reasons.append(f"Flexible {label}")
+    if own["budget_max"] is not None and other["budget_max"] is not None:
+        possible+=15
+        difference=abs(own["budget_max"]-other["budget_max"])/max(own["budget_max"],other["budget_max"])
+        points+=15*(1-difference)
+        if difference<=0.25:
+            reasons.append("Similar maximum rent budgets")
+    return round(points*100/possible),reasons
+
+@api.get("/roommate/matches")
+def roommate_matches(user=Depends(current_user)):
+    require_role(user,"seeker")
+    with db() as conn:
+        own=conn.one("SELECT * FROM roommate_profiles WHERE user_id=? AND enabled=1",(user["id"],))
+        if not own:
+            return []
+        # No user IDs, names, email, free-text bio, address, photos or
+        # connection endpoints are exposed. Only opted-in city/preferences.
+        rows=conn.all("""SELECT p.profile_id,p.city,p.budget_max,p.schedule,p.cleanliness,p.quiet
+            FROM roommate_profiles p JOIN users u ON p.user_id=u.id AND u.role='seeker'
+            WHERE p.enabled=1 AND p.city_key=? AND p.user_id<>?
+            AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=? AND b.blocked_id=p.user_id)
+                OR (b.blocked_id=? AND b.blocker_id=p.user_id)) ORDER BY p.profile_id LIMIT 500""",
+            (own["city_key"],user["id"],user["id"],user["id"]))
+        for row in rows:
+            row["match_score"],row["match_reasons"]=roommate_match_score(own,row)
+        rows.sort(key=lambda row:(-row["match_score"],row["profile_id"]))
+        return rows[:100]
+
+def notify(conn,user_id,kind,message,conversation_id=None,visit_id=None):
+    # Save in the same transaction as the action. Never copy conversation
+    # bodies, participant names or visit notes into notification rows.
+    conn.execute("""INSERT INTO notifications(user_id,kind,message,conversation_id,visit_id,created_at)
+        VALUES(?,?,?,?,?,?)""",(user_id,kind,message,conversation_id,visit_id,now()))
+
+@api.get("/notifications")
+def notifications(user=Depends(current_user)):
+    with db() as conn:
+        return conn.all("""SELECT id,kind,message,conversation_id,visit_id,created_at,read_at FROM notifications
+            WHERE user_id=? ORDER BY id DESC LIMIT 100""",(user["id"],))
+
+@api.get("/notifications/unread-count")
+def unread_count(user=Depends(current_user)):
+    with db() as conn:
+        return conn.one("SELECT COUNT(*) AS count FROM notifications WHERE user_id=? AND read_at IS NULL",(user["id"],))
+
+@api.post("/notifications/read-all")
+def notification_read_all(user=Depends(current_user)):
+    with db() as conn:
+        conn.execute("UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL",(now(),user["id"]))
+    return {"status":"ok"}
+
+@api.post("/notifications/{notification_id}/read")
+def notification_read(notification_id:int,user=Depends(current_user)):
+    with db() as conn:
+        row=conn.one("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=? RETURNING id",
+                     (now(),notification_id,user["id"]))
+        if not row: raise HTTPException(404,"Notification not found")
+    return {"status":"ok"}
+
 def lock_interaction(conn, first, second):
     # PostgreSQL locks both user rows in a consistent order. SQLite's
     # BEGIN IMMEDIATE serializes writes before any reads instead.
@@ -368,8 +497,10 @@ def block_user(user_id:int,user=Depends(current_user)):
         lock_interaction(conn,user["id"],user_id)
         conn.execute("INSERT INTO user_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                      (user["id"],user_id,now()))
-        conn.execute("UPDATE visits SET status='cancelled' WHERE owner_id=? AND seeker_id=? AND status IN ('pending','accepted')",
+        cancelled=conn.all("UPDATE visits SET status='cancelled' WHERE owner_id=? AND seeker_id=? AND status IN ('pending','accepted') RETURNING id",
                      (owner_id,seeker_id))
+        for visit in cancelled:
+            notify(conn,user_id,"visit_updated","A visit was cancelled.",visit_id=visit["id"])
         return {"blocked":True}
 
 @api.delete("/blocks/{user_id}")
@@ -428,6 +559,8 @@ def send_message(cid:int,data:MessageInput,user=Depends(current_user)):
         mid=conn.one("INSERT INTO messages(conversation_id,sender_id,body,created_at) VALUES(?,?,?,?) RETURNING id",
                      (cid,user["id"],data.body,stamp))["id"]
         conn.execute("UPDATE conversations SET updated_at=? WHERE id=?",(stamp,cid))
+        recipient=row["owner_id"] if user["id"]==row["seeker_id"] else row["seeker_id"]
+        notify(conn,recipient,"message","You have a new message.",conversation_id=cid)
         return conn.one(MESSAGE_QUERY+" WHERE m.id=?",(mid,))
 
 @api.websocket("/conversations/{cid}/live")
@@ -471,6 +604,7 @@ def request_visit(data:VisitInput,user=Depends(current_user)):
         vid=conn.one("""INSERT INTO visits(listing_id,seeker_id,owner_id,scheduled_at,note,status,created_at)
                         VALUES(?,?,?,?,?,?,?) RETURNING id""",
                      (data.listing_id,user["id"],listing["owner_id"],data.scheduled_at.isoformat(),data.note,"pending",now()))["id"]
+        notify(conn,listing["owner_id"],"visit_requested","You have a new visit request.",visit_id=vid)
         return conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
 
 @api.patch("/visits/{vid}")
@@ -484,7 +618,10 @@ def visit_status(vid:int,data:VisitStatus,user=Depends(current_user)):
         options=allowed.get(row["status"],set())
         if row["status"] in ("pending","accepted"): options=options|{"cancelled"}
         if data.status not in options: raise HTTPException(400,"Invalid status change")
-        conn.execute("UPDATE visits SET status=? WHERE id=? AND status=?",(data.status,vid,row["status"]))
+        changed=conn.one("UPDATE visits SET status=? WHERE id=? AND status=? RETURNING id",(data.status,vid,row["status"]))
+        if not changed: raise HTTPException(409,"Visit status changed. Please refresh.")
+        recipient=row["owner_id"] if user["id"]==row["seeker_id"] else row["seeker_id"]
+        notify(conn,recipient,"visit_updated",f"A visit was {data.status}.",visit_id=vid)
         return conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
 
 @api.post("/listings/{listing_id}/reports",status_code=201)

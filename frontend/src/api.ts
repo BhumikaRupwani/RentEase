@@ -18,3 +18,8 @@ export const formatDate=(s:string)=>new Date(s).toLocaleString('en-IN',{dateStyl
 export type Campus={id:string;name:string;city:string;latitude:number;longitude:number;is_demo:boolean}
 export type AdminStats={total_listings:number;active_listings:number;inactive_listings:number;suspended_listings:number;verified_listings:number;open_reports:number;total_reports:number;owners:number;seekers:number}
 export type AdminReport={id:number;listing_id:number;reporter_id:number;reason:string;status:'open'|'resolved'|'dismissed';created_at:string;listing_title:string;reporter_name:string;listing_status:string}
+
+export type RoommateProfile={enabled:boolean;city:string;budget_max:number|null;schedule:'early'|'late'|'flexible';cleanliness:'structured'|'relaxed'|'flexible';quiet:'quiet'|'social'|'flexible'}
+export type RoommateMatch=Omit<RoommateProfile,'enabled'>&{profile_id:string;match_score:number;match_reasons:string[]}
+export type OwnerAnalytics={total_listings:number;active_listings:number;available_beds:number;total_favorites:number;total_conversations:number;total_visits:number;pending_visits:number;accepted_visits:number;completed_visits:number;listings:{id:number;title:string;status:string;available_beds:number;favorites:number;conversations:number;visits:number;pending_visits:number;accepted_visits:number;completed_visits:number}[]}
+export type AppNotification={id:number;kind:'message'|'visit_requested'|'visit_updated';message:string;conversation_id:number|null;visit_id:number|null;created_at:string;read_at:string|null}
