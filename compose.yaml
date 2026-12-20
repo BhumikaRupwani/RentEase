@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rentease
+      POSTGRES_USER: rentease
+      POSTGRES_PASSWORD: rentease-local
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rentease -d rentease"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  app:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      DATABASE_URL: postgresql://rentease:rentease-local@postgres:5432/rentease
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env before starting}
+      ENVIRONMENT: development
+      DEMO_SEED: "true"
+      UPLOAD_DIR: /app/data/uploads
+    volumes:
+      - uploads:/app/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+volumes:
+  pgdata:
+  uploads:

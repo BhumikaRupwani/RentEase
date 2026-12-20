@@ -1,0 +1,87 @@
+from datetime import datetime, timezone
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator, model_validator
+import re
+
+class Register(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8,max_length=128)
+    role: Literal["owner","seeker"]
+    @field_validator("email")
+    @classmethod
+    def email_format(cls, v):
+        v=v.strip().lower()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", v):
+            raise ValueError("Enter a valid email")
+        return v
+    @field_validator("name")
+    @classmethod
+    def name_format(cls, v):
+        if len(v.strip())<2: raise ValueError("Enter a name")
+        return v.strip()
+
+class Login(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
+
+class ListingInput(BaseModel):
+    title: str = Field(min_length=3,max_length=120)
+    description: str = Field(min_length=3,max_length=2500)
+    city: str = Field(min_length=2,max_length=80)
+    locality: str = Field(min_length=2,max_length=100)
+    address: str = Field(default="",max_length=250)
+    rent: int = Field(gt=0,le=1000000)
+    deposit: int = Field(default=0,ge=0,le=3000000)
+    room_type: Literal["Private room","Shared room","PG","Studio"]
+    gender: Literal["Any","Women only","Men only"] = "Any"
+    available_beds: int = Field(default=1,ge=0,le=1000)
+    amenities: list[str] = Field(default_factory=list,max_length=30)
+    photos: list[str] = Field(default_factory=list,max_length=10)
+    latitude: float | None = Field(default=None,ge=-90,le=90)
+    longitude: float | None = Field(default=None,ge=-180,le=180)
+    status: Literal["active","inactive"] = "active"
+    @field_validator("photos")
+    @classmethod
+    def local_photos(cls, values):
+        if any(not re.fullmatch(r"/(?:uploads|images)/[a-zA-Z0-9_.-]+", v) or ".." in v for v in values):
+            raise ValueError("Use images uploaded to RentEase")
+        return values
+    @field_validator("amenities")
+    @classmethod
+    def valid_amenities(cls, v):
+        if any(not x.strip() or len(x)>70 for x in v): raise ValueError("Invalid amenity")
+        return v
+    @model_validator(mode="after")
+    def valid_coords(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Both latitude and longitude are required")
+        return self
+
+class ConversationInput(BaseModel):
+    listing_id: int
+
+class MessageInput(BaseModel):
+    body: str = Field(min_length=1,max_length=2500)
+    @field_validator("body")
+    @classmethod
+    def strip_body(cls, v):
+        if not v.strip(): raise ValueError("Message cannot be blank")
+        return v.strip()
+
+class VisitInput(BaseModel):
+    listing_id: int
+    scheduled_at: datetime
+    note: str = Field(default="",max_length=1000)
+    @field_validator("scheduled_at")
+    @classmethod
+    def future_visit(cls, v):
+        if v.tzinfo is None: v=v.replace(tzinfo=timezone.utc)
+        if v <= datetime.now(timezone.utc): raise ValueError("Select a future visit time")
+        return v.astimezone(timezone.utc)
+
+class VisitStatus(BaseModel):
+    status: Literal["accepted","declined","cancelled","completed"]
+
+class ReportInput(BaseModel):
+    reason: str = Field(min_length=5,max_length=1000)
