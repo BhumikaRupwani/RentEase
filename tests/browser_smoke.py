@@ -8,6 +8,12 @@ base = os.getenv("RENTEASE_TEST_URL", "http://127.0.0.1:8000")
 output = Path(os.getenv("RENTEASE_SCREENSHOTS", "test-results"))
 output.mkdir(parents=True, exist_ok=True)
 chrome = os.getenv("CHROMIUM_EXECUTABLE")
+portfolio = os.getenv("RENTEASE_PORTFOLIO_SCREENSHOTS")
+def portfolio_shot(page, name):
+    if portfolio:
+        directory = Path(portfolio)
+        directory.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(directory / (name + ".jpg")), type="jpeg", quality=80)
 with sync_playwright() as p:
     browser = p.chromium.launch(
         executable_path=chrome,
@@ -21,6 +27,7 @@ with sync_playwright() as p:
     expect(page.locator(".room-card").first).to_be_visible()
     expect(page.locator(".room-card")).to_have_count(6)
     page.screenshot(path=str(output / "desktop.png"), full_page=True)
+    portfolio_shot(page, "explore")
     page.get_by_role("combobox", name="Maximum rent").select_option("3000")
     expect(page.locator(".result-meta")).not_to_contain_text("6 places")
     page.get_by_role("button", name="Reset", exact=True).click()
@@ -46,12 +53,14 @@ with sync_playwright() as p:
     page.get_by_role("button",name="Send message").click()
     expect(page.locator(".message-body")).to_contain_text("Hello, I would like more information.")
     page.screenshot(path=str(output / "messages.png"), full_page=True)
+    portfolio_shot(page, "messages")
     page.get_by_role("button",name="Sign out").click()
     page.get_by_role("button",name="Sign in",exact=True).click()
     page.get_by_role("button",name="Owner demo").click()
     expect(page.get_by_role("button",name="My listings",exact=True)).to_be_visible()
     expect(page.locator("main")).to_contain_text("listing")
     page.screenshot(path=str(output / "owner.png"),full_page=True)
+    portfolio_shot(page, "owner")
     page.get_by_role("button",name="Add listing").click()
     form=page.get_by_role("dialog",name="Add a new listing")
     form.get_by_label("Title",exact=True).fill("Browser test rental")
@@ -92,6 +101,7 @@ with sync_playwright() as p:
     expect(page.locator(".room-card").first).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "Mobile horizontal overflow"
     page.screenshot(path=str(output / "mobile.png"),full_page=True)
+    portfolio_shot(page, "mobile")
     assert not errors, errors
     browser.close()
     print("Browser smoke passed: discovery, filter, login, favorites, visit, chat, owner, mobile.")

@@ -11,9 +11,13 @@ Follow the [README quick start](../README.md) with a new local development datab
 | 0:00–0:20 | Explore, search and campus filters | Students can find affordable nearby rooms instead of relying on scattered listings. Distance and preferences are explainable. |
 | 0:20–0:40 | Compare two rooms and cost calculator | Compare rent, deposit, amenities and freshness; estimate total monthly expenditure. |
 | 0:40–1:00 | Seeker sign-in, message owner, request a visit | Messages are private to the participants. A visit can be accepted or declined. |
-| 1:00–1:20 | Owner dashboard and availability | Owners manage their own listings, beds, availability and visit activity. |
+| 1:00–1:20 | List your property, owner dashboard and availability | New owners register and existing owners sign in; owners can add photos and manage their listings, beds, availability and visits. |
 | 1:20–1:40 | Roommate preferences and notifications | Anonymous opt-in matching uses budget and lifestyle; new messages and visits produce in-app notifications. |
 | 1:40–2:00 | Architecture and automated checks | FastAPI, React, PostgreSQL, role authorization and regression checks form a genuine full-stack system. |
+
+## Screenshots
+
+[Desktop homepage](screenshots/explore.jpg) · [Owner dashboard](screenshots/owner.jpg) · [Private messages](screenshots/messages.jpg) · [Mobile homepage](screenshots/mobile.jpg). These are screenshots of the actual local demo, with fictional accounts and listings.
 
 ## Resume description
 

@@ -9,7 +9,11 @@
 - Verify fresh schema and additive migrations preserve existing records.
 - Ensure public deployment health works and demo seeding is disabled.
 - Publish checked source to the verified project owner repository.
-- Confirm CI and deployment state separately; a GitHub push alone is not a live deployment.
+- Verify both property entry buttons, owner registration and sign-in, listing creation, account switching and mobile navigation.
+- Verify photo count, supported format and size validation; invalid selections must not trigger uploads. Test successful photo upload and listing save.
+- Verify homepage cache revalidation and private API no-store headers.
+- Confirm CI and deployment state separately; a GitHub push alone is not a live deployment. On the live site, only test public/read-only interactions unless an authorized test account is available.
+- Capture portfolio screenshots only against a disposable fictional demo database.
 
 ## Operational limitations
 

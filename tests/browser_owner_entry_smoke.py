@@ -14,7 +14,9 @@ with sync_playwright() as p:
     page.set_default_timeout(12000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(BASE, wait_until="networkidle")
+    response = page.goto(BASE, wait_until="networkidle")
+    assert response.headers["cache-control"] == "no-cache, must-revalidate"
+    assert page.request.get(BASE + "/api/v1/health").headers["cache-control"] == "no-store"
     cta = page.locator(".owner-cta").get_by_role("button", name="List your property")
     # A first-time owner gets a registration form, not generic seeker sign-in.
     cta.click()
@@ -32,6 +34,29 @@ with sync_playwright() as p:
     form.get_by_label("Locality").fill("Fixture locality")
     form.get_by_label("Full address").fill("Fictional test address")
     form.get_by_label("Monthly rent (₹)").fill("3600")
+    # Client-side validation prevents failed requests and storage waste.
+    rent = form.get_by_label("Monthly rent (₹)")
+    rent.fill("0")
+    assert not rent.evaluate("(el) => el.checkValidity()")
+    rent.fill("3600")
+    field = form.get_by_label("Upload room photos")
+    uploads = []
+    page.on("request", lambda req: uploads.append(req.url) if req.method == "POST" and req.url.endswith("/api/v1/uploads") else None)
+    sample = {"name":"fixture.jpg", "mimeType":"image/jpeg", "buffer":b"fake"}
+    field.set_input_files([dict(sample, name=f"fixture-{i}.jpg") for i in range(11)])
+    expect(form.get_by_role("alert")).to_contain_text("up to 10 photos")
+    field.set_input_files({"name":"oversized.jpg", "mimeType":"image/jpeg", "buffer":b"x"*(8*1024*1024+1)})
+    expect(form.get_by_role("alert")).to_contain_text("8 MB or smaller")
+    field.set_input_files({"name":"fixture.txt", "mimeType":"text/plain", "buffer":b"test"})
+    expect(form.get_by_role("alert")).to_contain_text("JPEG, PNG or WEBP")
+    assert not uploads, uploads
+    field.set_input_files("frontend/public/images/room-1.jpg")
+    expect(form.locator(".photo-preview img")).to_have_count(1)
+    expect(form).to_contain_text("1 of 10 photos")
+    form.get_by_label("Latitude (optional)").fill("21.15")
+    form.get_by_role("button", name="Save listing").click()
+    expect(form.get_by_role("alert")).to_contain_text("Enter both latitude and longitude")
+    form.get_by_label("Longitude (optional)").fill("79.08")
     form.get_by_role("button", name="Save listing").click()
     expect(form).to_have_count(0)
     expect(page.locator(".owner-item").filter(has_text="Fictional CTA room")).to_be_visible()

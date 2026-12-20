@@ -8,6 +8,12 @@ A student-first accommodation discovery and rental management platform, built fr
 
 RentEase brings room seekers and property owners together through searchable listings, room photos, location information, private messages and visit requests. This is an independent project for Bhumika.
 
+## Application preview
+
+![RentEase desktop homepage](docs/screenshots/explore.jpg)
+
+Actual application screenshots captured from a disposable local demo with fictional listings and accounts: [owner dashboard](docs/screenshots/owner.jpg), [private messaging](docs/screenshots/messages.jpg), and [mobile layout](docs/screenshots/mobile.jpg). No actual properties or tenant information are represented.
+
 ## Stack
 
 - React + TypeScript + Vite, responsive forest-green and warm-ivory interface
@@ -115,6 +121,10 @@ V1.0 improves keyboard navigation with focus-trapped dialogs, mobile navigation 
 
 This is a tested portfolio release, not a security-certified production launch. The full acceptance criteria and operational limits are documented in [the release checklist](docs/RELEASE_CHECKLIST.md).
 
+### Owner listing flow
+
+Select **List your property** in the header or near the bottom of Explore. New owners register, existing owners sign in, and an authenticated owner goes directly to the Add listing form. Seeker accounts remain separate from owner accounts. The form enforces the same length and numeric limits as the API, validates coordinate pairs and supports up to ten JPEG, PNG or WEBP photos (8 MB per original file). The server independently validates and normalizes uploaded photos.
+
 ## Test
 
 ```bash
@@ -123,7 +133,9 @@ python -m pytest backend/tests -q
 cd frontend && npm ci && npm run build
 ```
 
-Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1 through V0.4 journeys plus V1.0 keyboard navigation, dialog focus and session expiry. Do not run it against real property or user data.
+Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1 through V0.4 journeys plus V1.0 keyboard navigation, dialog focus, session expiry, property entry, photo validation and cache headers. Do not run it against real property or user data.
+
+To regenerate the README screenshots from the same isolated browser test, set `RENTEASE_PORTFOLIO_SCREENSHOTS=docs/screenshots` when running the browser-test script. The default test output is kept out of version control.
 
 ## Portfolio walkthrough
 
@@ -136,6 +148,10 @@ The container serves the compiled frontend and REST API from one origin (the app
 The [Render Blueprint](render.yaml) specifies a **temporary free portfolio deployment**, including a Singapore-region web service and PostgreSQL database, a platform-generated JWT secret and automated deploys after passing checks. A Render Free Postgres database expires after 30 days and has no managed backups; a free web service spins down after inactivity. Review [Render's free plan limits](https://render.com/docs/free) before applying. Do not use the temporary database for real tenant information; arrange a durable PostgreSQL service and backups before its expiration. The app runs with DEMO_SEED=false in production and starts with no demo users or fake available rooms.
 
 To deploy: open [Render Blueprint setup](https://dashboard.render.com/blueprint/new?repo=https://github.com/BhumikaRupwani/RentEase) from the owner’s Render account, review both compute plans (Free), and apply. Review the health endpoint `/api/v1/health` after deployment. Do not apply against an unrelated workspace. For longer-term hosting, use managed external PostgreSQL and set `DATABASE_URL` securely, rather than creating Render's expiring database. No cloud resources are created by this repository alone.
+
+### Confirm a new release is live
+
+A passing GitHub Actions run confirms tested source, not a completed Render deployment. In the owner's Render dashboard, check the web service's deployment history for the latest commit. If the update has not deployed, use **Manual Deploy → Deploy latest commit**; if stale build artifacts are suspected, choose **Clear build cache & deploy** instead. Wait for Live, then visit the site and test the changed workflow. The app shell is served with a revalidation cache policy so browsers can discover new bundles. Do not create a new database or upgrade the plan just to redeploy the web service.
 
 ## Product scope
 

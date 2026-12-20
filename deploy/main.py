@@ -15,6 +15,10 @@ async def security_headers(request, call_next):
     # Apply to all API requests, including authentication errors.
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    # Revalidate the app shell on navigation so releases do not leave visitors
+    # pointing to an obsolete hashed bundle. Keep private API responses no-store.
+    if request.method in ("GET", "HEAD") and request.url.path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     # This policy applies to the built application, not the separately served
     # Swagger/ReDoc documentation which loads its own scripts from a CDN.
     if response.headers.get("Content-Type", "").startswith("text/html") and request.url.path not in ("/docs", "/docs/oauth2-redirect", "/redoc"):
