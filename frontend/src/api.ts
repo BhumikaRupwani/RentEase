@@ -4,11 +4,14 @@ export type Conversation={id:number;listing_id:number;listing_title:string;other
 export type Message={id:number;conversation_id:number;sender_id:number;sender_name:string;body:string;created_at:string}
 export type Visit={id:number;listing_id:number;listing_title:string;seeker_name:string;owner_name:string;scheduled_at:string;note:string;status:string;created_at:string}
 const base=import.meta.env.VITE_API_URL||'/api/v1';
+export const SESSION_EXPIRED='rentease-session-expired'
 export const getToken=()=>localStorage.getItem('rentease-token');
 export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
  const token=getToken();const headers:Record<string,string>={};if(token)headers.Authorization='Bearer '+token;
  if(body!==undefined&&!(body instanceof FormData))headers['Content-Type']='application/json';
- const r=await fetch(base+path,{method,headers,body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body)});
+ let r:Response;
+ try{r=await fetch(base+path,{method,headers,body:body===undefined?undefined:body instanceof FormData?body:JSON.stringify(body)})}catch{throw new Error('Unable to reach RentEase. Check your connection and try again.')}
+ if(r.status===401&&token&&getToken()===token&&!['/auth/login','/auth/register'].includes(path)){localStorage.removeItem('rentease-token');window.dispatchEvent(new Event(SESSION_EXPIRED))}
  if(!r.ok){let msg='Request failed. Please try again.';try{const x=await r.json();msg=typeof x.detail==='string'?x.detail:Array.isArray(x.detail)?x.detail.map((e:{msg:string})=>e.msg).join('; '):msg}catch{}throw new Error(msg)}
  return r.status===204?undefined as T:await r.json()
 }

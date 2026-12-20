@@ -1,9 +1,29 @@
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import re
 
-class Register(BaseModel):
+MAX_DB_ID = 2**63 - 1
+DbId = Annotated[int, Field(gt=0, le=MAX_DB_ID)]
+
+class SafeInput(BaseModel):
+    """Reject null characters and invalid Unicode before writing text to SQL."""
+    @field_validator("*")
+    @classmethod
+    def valid_text_encoding(cls, v):
+        values = v if isinstance(v, list) else [v]
+        for text in values:
+            if isinstance(text, str):
+                if "\x00" in text:
+                    raise ValueError("Text cannot contain null characters")
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    raise ValueError("Text must be valid Unicode") from exc
+        return v
+
+
+class Register(SafeInput):
     name: str = Field(min_length=2, max_length=80)
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8,max_length=128)
@@ -21,11 +41,11 @@ class Register(BaseModel):
         if len(v.strip())<2: raise ValueError("Enter a name")
         return v.strip()
 
-class Login(BaseModel):
+class Login(SafeInput):
     email: str = Field(max_length=254)
     password: str = Field(max_length=128)
 
-class ListingInput(BaseModel):
+class ListingInput(SafeInput):
     title: str = Field(min_length=3,max_length=120)
     description: str = Field(min_length=3,max_length=2500)
     city: str = Field(min_length=2,max_length=80)
@@ -45,6 +65,14 @@ class ListingInput(BaseModel):
     latitude: float | None = Field(default=None,ge=-90,le=90)
     longitude: float | None = Field(default=None,ge=-180,le=180)
     status: Literal["active","inactive"] = "active"
+    @field_validator("title","description","city","locality")
+    @classmethod
+    def nonblank_listing_fields(cls, v, info):
+        v = v.strip()
+        minimum = 2 if info.field_name in ("city","locality") else 3
+        if len(v) < minimum:
+            raise ValueError("Please enter a valid nonblank listing detail")
+        return v
     @field_validator("photos")
     @classmethod
     def local_photos(cls, values):
@@ -62,10 +90,10 @@ class ListingInput(BaseModel):
             raise ValueError("Both latitude and longitude are required")
         return self
 
-class ConversationInput(BaseModel):
-    listing_id: int
+class ConversationInput(SafeInput):
+    listing_id: DbId
 
-class MessageInput(BaseModel):
+class MessageInput(SafeInput):
     body: str = Field(min_length=1,max_length=2500)
     @field_validator("body")
     @classmethod
@@ -73,8 +101,8 @@ class MessageInput(BaseModel):
         if not v.strip(): raise ValueError("Message cannot be blank")
         return v.strip()
 
-class VisitInput(BaseModel):
-    listing_id: int
+class VisitInput(SafeInput):
+    listing_id: DbId
     scheduled_at: datetime
     note: str = Field(default="",max_length=1000)
     @field_validator("scheduled_at")
@@ -84,10 +112,10 @@ class VisitInput(BaseModel):
         if v <= datetime.now(timezone.utc): raise ValueError("Select a future visit time")
         return v.astimezone(timezone.utc)
 
-class VisitStatus(BaseModel):
+class VisitStatus(SafeInput):
     status: Literal["accepted","declined","cancelled","completed"]
 
-class ReportInput(BaseModel):
+class ReportInput(SafeInput):
     reason: str = Field(min_length=5,max_length=1000)
     @field_validator("reason")
     @classmethod
@@ -97,7 +125,7 @@ class ReportInput(BaseModel):
         return v
 
 
-class ListingModeration(BaseModel):
+class ListingModeration(SafeInput):
     model_config = ConfigDict(extra="forbid")
     verified: bool | None = None
     status: Literal["active","inactive","suspended"] | None = None
@@ -107,12 +135,12 @@ class ListingModeration(BaseModel):
             raise ValueError("Provide a verification or status change")
         return self
 
-class ReportModeration(BaseModel):
+class ReportModeration(SafeInput):
     model_config = ConfigDict(extra="forbid")
     status: Literal["open","resolved","dismissed"]
 
 
-class RoommateProfileInput(BaseModel):
+class RoommateProfileInput(SafeInput):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
     city: str = Field(default="",max_length=80)

@@ -1,5 +1,7 @@
 # RentEase
 
+[Live portfolio demo](https://rentease-bhumika.onrender.com) · [Architecture](docs/ARCHITECTURE.md) · [Demo guide](docs/DEMO_GUIDE.md) · [Release checklist](docs/RELEASE_CHECKLIST.md)
+
 **Find your space. Live with ease.**
 
 A student-first accommodation discovery and rental management platform, built from the practical challenge of finding affordable rooms and PGs near college.
@@ -64,11 +66,14 @@ Disable the seed (`DEMO_SEED=false`) for a new real database. For production, do
 
 ## Project structure
 
+See the [system and data architecture diagrams](docs/ARCHITECTURE.md), [interview demo guide](docs/DEMO_GUIDE.md), and [release acceptance criteria](docs/RELEASE_CHECKLIST.md).
+
 ```
 frontend/       React UI and demo image assets
 backend/        FastAPI API, data and auth layer, API tests
 deploy/         Same-origin production application entry point
-scripts/        Local development helpers
+scripts/        Local development, browser regression and demo capture
+docs/           Architecture, demo and release notes
 .github/        CI workflow
 Dockerfile      Multi-stage production container
 compose.yaml    Local web application + PostgreSQL
@@ -104,6 +109,12 @@ In-app notifications cover new messages and visit activity. They are account-pri
 
 The same-origin deployment adds security headers and prevents shared caching of API responses. These are useful baseline protections but do not constitute a formal penetration test.
 
+## V1.0: portfolio release
+
+V1.0 improves keyboard navigation with focus-trapped dialogs, mobile navigation and reduced-motion support, and handles expired sessions and connection failures more clearly. Backend hardening adds validation-error redaction, numeric ID bounds, per-account throttling for message/visit/report/upload writes, image-processing safeguards, and a content security policy for the application.
+
+This is a tested portfolio release, not a security-certified production launch. The full acceptance criteria and operational limits are documented in [the release checklist](docs/RELEASE_CHECKLIST.md).
+
 ## Test
 
 ```bash
@@ -112,7 +123,11 @@ python -m pytest backend/tests -q
 cd frontend && npm ci && npm run build
 ```
 
-Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1, V0.2, V0.3 and V0.4 journeys. Do not run it against real property or user data.
+Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1 through V0.4 journeys plus V1.0 keyboard navigation, dialog focus and session expiry. Do not run it against real property or user data.
+
+## Portfolio walkthrough
+
+To produce a silent screenshot-based MP4 walkthrough of the actual app, install Playwright Chromium and FFmpeg, build the frontend, then run `./scripts/demo-video.sh`. The script starts a disposable fictional demo database and writes the video to `test-results/RentEase_Demo.mp4`. Never record actual tenant or property data.
 
 ## Deployment
 
@@ -126,6 +141,6 @@ To deploy: open [Render Blueprint setup](https://dashboard.render.com/blueprint/
 
 MVP: registration/login, owner and seeker workflows, listing management, multiple photos, search and filtering, maps, saved rooms, private conversations, visit requests and vacancy management.
 
-V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. V0.3 adds room comparison, a monthly and move-in budget calculator, confirmed availability, optional owner-provided recurring expenses, and contact blocking. Before a genuine public launch: verified owner identity and operational moderation; stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. V0.4 adds anonymous, opt-in roommate discovery, owner-only analytics and private database-backed notifications. Roommate-to-roommate contact and external notification channels remain future work.
+V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. V0.3 adds room comparison, a monthly and move-in budget calculator, confirmed availability, optional owner-provided recurring expenses, and contact blocking. Before a genuine public launch: verified owner identity and operational moderation; stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. V0.4 adds anonymous, opt-in roommate discovery, owner-only analytics and private database-backed notifications. V1.0 adds accessibility and security hardening. Roommate-to-roommate contact and external notification channels remain future work.
 
 No real properties, tenants, reviews or verification claims are implied by the sample data.

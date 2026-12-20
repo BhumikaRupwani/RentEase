@@ -6,22 +6,24 @@ import io
 import json
 import os
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 from math import asin, cos, radians, sin, sqrt
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, UploadFile, File, WebSocket, WebSocketDisconnect, Response, Request
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, Path, UploadFile, File, WebSocket, WebSocketDisconnect, Response, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
 
 from .database import db, init_db, POSTGRES
 from .schemas import (Register, Login, ListingInput, ConversationInput, MessageInput, VisitInput,
-                      VisitStatus, ReportInput, ListingModeration, ReportModeration, RoommateProfileInput)
+                      VisitStatus, ReportInput, ListingModeration, ReportModeration, RoommateProfileInput, MAX_DB_ID)
 from .security import hash_password, check_password, current_user, require_role, token_for, user_from_token
 from .seed import seed_demo
 from .campuses import load_campuses
 from .media import init_media_table, store_image, get_image
 from .bootstrap import bootstrap_admin
-from .rate_limit import init_rate_limit_table, check_auth_rate
+from .rate_limit import init_rate_limit_table, check_auth_rate, check_write_rate
 
 DEMO_SEED=os.getenv("DEMO_SEED","0" if os.getenv("ENVIRONMENT")=="production" else "1").lower() in ("1","true","yes")
 if os.getenv("ENVIRONMENT")=="production" and DEMO_SEED:
@@ -43,10 +45,20 @@ async def lifespan(app):
     bootstrap_admin()
     yield
 
-app=FastAPI(title="RentEase API",version="0.4.0",lifespan=lifespan)
+app=FastAPI(title="RentEase API",version="1.0.0",lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(","),
                    allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
 api=APIRouter(prefix="/api/v1")
+PathId = Annotated[int, Path(gt=0,le=MAX_DB_ID)]
+# Keep the established detail/loc/msg format without echoing submitted credentials
+# or returning non-JSON-safe validation context objects.
+@app.exception_handler(RequestValidationError)
+async def validation_error(request:Request, exc:RequestValidationError):
+    return JSONResponse(status_code=422, content={"detail":[
+        {key:error[key] for key in ("type","loc","msg") if key in error}
+        for error in exc.errors()
+    ]})
+
 
 @api.get("/health")
 def health():
@@ -149,11 +161,11 @@ def rank_match(listing, max_rent, radius_km, preferred):
     listing["match_reasons"]=reasons
 
 @api.get("/listings")
-def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge=0), max_rent:int|None=Query(default=None,ge=0),
-             room_type:str="",gender:str="",amenities:str="",available_only:bool=True,fresh_only:bool=False,
+def listings(search:str=Query(default="",max_length=250,pattern=r"^[^\x00]*$"), city:str=Query(default="",max_length=80,pattern=r"^[^\x00]*$"), min_rent:int|None=Query(default=None,ge=0,le=1000000), max_rent:int|None=Query(default=None,ge=0,le=1000000),
+             room_type:str=Query(default="",max_length=40,pattern=r"^[^\x00]*$"),gender:str=Query(default="",max_length=40,pattern=r"^[^\x00]*$"),amenities:str=Query(default="",max_length=2200,pattern=r"^[^\x00]*$"),available_only:bool=True,fresh_only:bool=False,
              latitude:float|None=Query(default=None,ge=-90,le=90),longitude:float|None=Query(default=None,ge=-180,le=180),
              radius_km:float|None=Query(default=None,gt=0,le=100),sort:str="recent",
-             campus_id:str="",preferred_amenities:str=""):
+             campus_id:str=Query(default="",max_length=100),preferred_amenities:str=Query(default="",max_length=2200)):
     campus=None
     if campus_id:
         campus=CAMPUSES.get(campus_id)
@@ -207,7 +219,7 @@ def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge
     return result
 
 @api.get("/listings/{listing_id}")
-def listing_detail(listing_id:int):
+def listing_detail(listing_id:PathId):
     with db() as conn:
         row=listing_get(conn,listing_id)
         if row["status"]!="active": raise HTTPException(404,"Listing not found")
@@ -263,7 +275,7 @@ def create_listing(data:ListingInput,user=Depends(current_user)):
         return listing_out(listing_get(conn,row["id"]))
 
 @api.patch("/listings/{listing_id}")
-def update_listing(listing_id:int,data:dict,user=Depends(current_user)):
+def update_listing(listing_id:PathId,data:dict,user=Depends(current_user)):
     require_role(user,"owner")
     with db() as conn:
         old=listing_get(conn,listing_id)
@@ -284,7 +296,7 @@ def update_listing(listing_id:int,data:dict,user=Depends(current_user)):
         return listing_out(listing_get(conn,listing_id))
 
 @api.post("/listings/{listing_id}/confirm-availability")
-def confirm_availability(listing_id:int,user=Depends(current_user)):
+def confirm_availability(listing_id:PathId,user=Depends(current_user)):
     require_role(user,"owner")
     with db() as conn:
         old=listing_get(conn,listing_id)
@@ -295,7 +307,7 @@ def confirm_availability(listing_id:int,user=Depends(current_user)):
         return listing_out(listing_get(conn,listing_id))
 
 @api.delete("/listings/{listing_id}")
-def delete_listing(listing_id:int,user=Depends(current_user)):
+def delete_listing(listing_id:PathId,user=Depends(current_user)):
     require_role(user,"owner")
     with db() as conn:
         row=listing_get(conn,listing_id)
@@ -306,20 +318,26 @@ def delete_listing(listing_id:int,user=Depends(current_user)):
         if not updated: raise HTTPException(403,"This listing is suspended pending moderation")
     return {"status":"inactive"}
 
+def normalize_and_store_image(filename,raw):
+    # Decode, resize and re-encode off the ASGI event loop. Re-encoding drops
+    # EXIF and other metadata; neither the source filename nor bytes are served.
+    with Image.open(io.BytesIO(raw)) as img:
+        if img.format not in ("JPEG","PNG","WEBP") or img.width*img.height>24_000_000:
+            raise HTTPException(400,"Choose a JPEG, PNG or WEBP image below 24 megapixels")
+        img.thumbnail((1600,1600))
+        output=io.BytesIO()
+        img.convert("RGB").save(output,format="JPEG",quality=86,optimize=True)
+        store_image(filename,output.getvalue())
+
 @api.post("/uploads",status_code=201)
 async def upload(file:UploadFile=File(...),user=Depends(current_user)):
     require_role(user,"owner")
+    await asyncio.to_thread(check_write_rate,user["id"],"upload")
     raw=await file.read(8*1024*1024+1)
     if len(raw)>8*1024*1024: raise HTTPException(413,"Image must be at most 8 MB")
+    filename=uuid.uuid4().hex+".jpg"
     try:
-        with Image.open(io.BytesIO(raw)) as img:
-            if img.format not in ("JPEG","PNG","WEBP") or img.width*img.height>24_000_000:
-                raise HTTPException(400,"Choose a JPEG, PNG or WEBP image below 24 megapixels")
-            img.thumbnail((1600,1600))
-            filename=uuid.uuid4().hex+".jpg"
-            output=io.BytesIO()
-            img.convert("RGB").save(output,format="JPEG",quality=86,optimize=True)
-            await asyncio.to_thread(store_image,filename,output.getvalue())
+        await asyncio.to_thread(normalize_and_store_image,filename,raw)
     except ValueError as exc:
         raise HTTPException(413,str(exc))
     except (UnidentifiedImageError,OSError,Image.DecompressionBombError):
@@ -328,9 +346,13 @@ async def upload(file:UploadFile=File(...),user=Depends(current_user)):
 
 @app.get("/uploads/{filename}")
 def uploaded_photo(filename:str):
+    # All uploaded files use server-generated UUID names; avoid even querying
+    # the database for malformed or oversized names.
+    if len(filename)!=36 or not filename.endswith(".jpg") or any(c not in "0123456789abcdef" for c in filename[:-4]):
+        raise HTTPException(404,"Image not found")
     data=get_image(filename)
     if data is None: raise HTTPException(404,"Image not found")
-    return Response(content=data,media_type="image/jpeg",headers={"Cache-Control":"public, max-age=31536000, immutable","X-Content-Type-Options":"nosniff"})
+    return Response(content=data,media_type="image/jpeg",headers={"Cache-Control":"public, max-age=3600","X-Content-Type-Options":"nosniff"})
 
 @api.get("/favorites")
 def favorites(user=Depends(current_user)):
@@ -338,7 +360,7 @@ def favorites(user=Depends(current_user)):
         return [listing_out(x) for x in conn.all(LISTING_QUERY+" JOIN favorites f ON f.listing_id=l.id WHERE f.user_id=? AND l.status='active'",(user["id"],))]
 
 @api.post("/favorites/{listing_id}")
-def favorite(listing_id:int,user=Depends(current_user)):
+def favorite(listing_id:PathId,user=Depends(current_user)):
     require_role(user,"seeker")
     with db() as conn:
         row=listing_get(conn,listing_id)
@@ -347,7 +369,7 @@ def favorite(listing_id:int,user=Depends(current_user)):
     return {"saved":True}
 
 @api.delete("/favorites/{listing_id}")
-def unfavorite(listing_id:int,user=Depends(current_user)):
+def unfavorite(listing_id:PathId,user=Depends(current_user)):
     require_role(user,"seeker")
     with db() as conn: conn.execute("DELETE FROM favorites WHERE user_id=? AND listing_id=?",(user["id"],listing_id))
     return {"saved":False}
@@ -447,7 +469,7 @@ def notification_read_all(user=Depends(current_user)):
     return {"status":"ok"}
 
 @api.post("/notifications/{notification_id}/read")
-def notification_read(notification_id:int,user=Depends(current_user)):
+def notification_read(notification_id:PathId,user=Depends(current_user)):
     with db() as conn:
         row=conn.one("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=? RETURNING id",
                      (now(),notification_id,user["id"]))
@@ -491,7 +513,7 @@ def eligible_block_target(conn,user,other_id):
     return owner_id,seeker_id
 
 @api.post("/blocks/{user_id}")
-def block_user(user_id:int,user=Depends(current_user)):
+def block_user(user_id:PathId,user=Depends(current_user)):
     with db(write=True) as conn:
         owner_id,seeker_id=eligible_block_target(conn,user,user_id)
         lock_interaction(conn,user["id"],user_id)
@@ -504,7 +526,7 @@ def block_user(user_id:int,user=Depends(current_user)):
         return {"blocked":True}
 
 @api.delete("/blocks/{user_id}")
-def unblock_user(user_id:int,user=Depends(current_user)):
+def unblock_user(user_id:PathId,user=Depends(current_user)):
     with db(write=True) as conn:
         lock_interaction(conn,user["id"],user_id)
         conn.execute("DELETE FROM user_blocks WHERE blocker_id=? AND blocked_id=?",(user["id"],user_id))
@@ -545,13 +567,14 @@ def begin_conversation(data:ConversationInput,user=Depends(current_user)):
 
 MESSAGE_QUERY="SELECT m.*,u.name AS sender_name FROM messages m JOIN users u ON m.sender_id=u.id"
 @api.get("/conversations/{cid}/messages")
-def messages(cid:int,user=Depends(current_user),after_id:int=Query(default=0,ge=0)):
+def messages(cid:PathId,user=Depends(current_user),after_id:int=Query(default=0,ge=0,le=MAX_DB_ID)):
     with db() as conn:
         authorized_conversation(conn,cid,user)
         return conn.all(MESSAGE_QUERY+" WHERE m.conversation_id=? AND m.id>? ORDER BY m.id ASC LIMIT 1000",(cid,after_id))
 
 @api.post("/conversations/{cid}/messages",status_code=201)
-def send_message(cid:int,data:MessageInput,user=Depends(current_user)):
+def send_message(cid:PathId,data:MessageInput,user=Depends(current_user)):
+    check_write_rate(user["id"],"message")
     with db(write=True) as conn:
         row=authorized_conversation(conn,cid,user)
         require_interaction(conn,row["seeker_id"],row["owner_id"])
@@ -564,14 +587,15 @@ def send_message(cid:int,data:MessageInput,user=Depends(current_user)):
         return conn.one(MESSAGE_QUERY+" WHERE m.id=?",(mid,))
 
 @api.websocket("/conversations/{cid}/live")
-async def chat_live(socket:WebSocket,cid:int):
+async def chat_live(socket:WebSocket,cid:PathId):
     """Client sends {token, after_id}; authorized updates stream until disconnection."""
     await socket.accept()
     try:
         auth=await asyncio.wait_for(socket.receive_json(),timeout=10)
         if not isinstance(auth,dict): raise ValueError("Invalid authentication payload")
-        user=user_from_token(auth.get("token",""))
+        user=await asyncio.to_thread(user_from_token,auth.get("token",""))
         after=max(0,int(auth.get("after_id",0)))
+        if after > MAX_DB_ID: raise ValueError("Invalid message cursor")
         await asyncio.to_thread(messages,cid,user,after)
         while True:
             user=await asyncio.to_thread(user_from_token,auth.get("token",""))
@@ -582,7 +606,7 @@ async def chat_live(socket:WebSocket,cid:int):
             else:
                 await socket.send_json({"type":"ping"})
             await asyncio.sleep(2)
-    except (HTTPException,ValueError,TypeError,asyncio.TimeoutError,json.JSONDecodeError):
+    except (HTTPException,ValueError,TypeError,OverflowError,asyncio.TimeoutError,json.JSONDecodeError):
         await socket.close(code=1008)
     except (WebSocketDisconnect,RuntimeError):
         return
@@ -597,6 +621,7 @@ def visits(user=Depends(current_user)):
 @api.post("/visits",status_code=201)
 def request_visit(data:VisitInput,user=Depends(current_user)):
     require_role(user,"seeker")
+    check_write_rate(user["id"],"visit")
     with db(write=True) as conn:
         listing=listing_get(conn,data.listing_id)
         if listing["status"]!="active" or not listing["available_beds"]: raise HTTPException(400,"Listing unavailable")
@@ -608,7 +633,7 @@ def request_visit(data:VisitInput,user=Depends(current_user)):
         return conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
 
 @api.patch("/visits/{vid}")
-def visit_status(vid:int,data:VisitStatus,user=Depends(current_user)):
+def visit_status(vid:PathId,data:VisitStatus,user=Depends(current_user)):
     with db(write=True) as conn:
         row=conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
         if not row or user["id"] not in (row["seeker_id"],row["owner_id"]): raise HTTPException(404,"Visit not found")
@@ -625,7 +650,8 @@ def visit_status(vid:int,data:VisitStatus,user=Depends(current_user)):
         return conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
 
 @api.post("/listings/{listing_id}/reports",status_code=201)
-def report_listing(listing_id:int,data:ReportInput,user=Depends(current_user)):
+def report_listing(listing_id:PathId,data:ReportInput,user=Depends(current_user)):
+    check_write_rate(user["id"],"report")
     with db() as conn:
         listing_get(conn,listing_id)
         row=conn.one("""INSERT INTO reports(listing_id,reporter_id,reason,status,created_at)
@@ -653,8 +679,8 @@ def admin_stats(user=Depends(current_user)):
         return result
 
 @api.get("/admin/listings")
-def admin_listings(search:str="",status:Literal["all","active","inactive","suspended"]="all",
-                   limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0),user=Depends(current_user)):
+def admin_listings(search:str=Query(default="",max_length=250,pattern=r"^[^\x00]*$"),status:Literal["all","active","inactive","suspended"]="all",
+                   limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0,le=MAX_DB_ID),user=Depends(current_user)):
     require_role(user,"admin")
     where=["1=1"]; params=[]
     if status!="all": where.append("l.status=?"); params.append(status)
@@ -668,7 +694,7 @@ def admin_listings(search:str="",status:Literal["all","active","inactive","suspe
 
 @api.get("/admin/reports")
 def reports(status:Literal["all","open","resolved","dismissed"]="all",
-            limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0),user=Depends(current_user)):
+            limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0,le=MAX_DB_ID),user=Depends(current_user)):
     require_role(user,"admin")
     where=" WHERE r.status=?" if status!="all" else ""
     params=[status] if status!="all" else []
@@ -676,7 +702,7 @@ def reports(status:Literal["all","open","resolved","dismissed"]="all",
         return conn.all(REPORT_QUERY+where+" ORDER BY r.id DESC LIMIT ? OFFSET ?",[*params,limit,offset])
 
 @api.patch("/admin/reports/{report_id}")
-def moderate_report(report_id:int,data:ReportModeration,user=Depends(current_user)):
+def moderate_report(report_id:PathId,data:ReportModeration,user=Depends(current_user)):
     require_role(user,"admin")
     with db() as conn:
         row=conn.one("UPDATE reports SET status=? WHERE id=? RETURNING id",(data.status,report_id))
@@ -684,7 +710,7 @@ def moderate_report(report_id:int,data:ReportModeration,user=Depends(current_use
         return conn.one(REPORT_QUERY+" WHERE r.id=?",(report_id,))
 
 @api.patch("/admin/listings/{listing_id}")
-def moderate_listing(listing_id:int,data:ListingModeration,user=Depends(current_user)):
+def moderate_listing(listing_id:PathId,data:ListingModeration,user=Depends(current_user)):
     require_role(user,"admin")
     with db() as conn:
         row=listing_get(conn,listing_id)

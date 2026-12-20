@@ -1,4 +1,4 @@
-"""Database-backed, fixed-window throttling for authentication endpoints.
+"""Database-backed, fixed-window throttling for authentication and write endpoints.
 
 Keys are HMAC-derived instead of storing raw email addresses or IPs.
 A reverse proxy must correctly supply trusted remote-address information.
@@ -41,4 +41,24 @@ def check_auth_rate(request: Request, action: str, email: str):
             blocked = blocked or row["attempts"] > limit
     if blocked:
         raise HTTPException(429, "Too many authentication attempts. Please try again later.",
+                            headers={"Retry-After": str(max(1,expires-now))})
+
+# Per-account budgets stop one registered user flooding other users or shared
+# image storage. Authentication buckets and these write buckets are independent.
+WRITE_LIMITS = {"message": 120, "visit": 30, "report": 20, "upload": 30}
+
+
+def check_write_rate(user_id: int, action: str):
+    now = int(time.time())
+    window = now - now % WINDOW_SECONDS
+    expires = window + WINDOW_SECONDS
+    material = f"write|{action}|{user_id}|{window}"
+    bucket = hmac.new(SECRET.encode(), material.encode(), hashlib.sha256).hexdigest()
+    with db() as conn:
+        conn.execute("DELETE FROM auth_rate_limits WHERE window_end<=?", (now,))
+        row = conn.one("""INSERT INTO auth_rate_limits(bucket,window_end,attempts)
+                     VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET attempts=auth_rate_limits.attempts+1
+                     RETURNING attempts""", (bucket, expires))
+    if row["attempts"] > WRITE_LIMITS[action]:
+        raise HTTPException(429, "Too many requests. Please try again later.",
                             headers={"Retry-After": str(max(1,expires-now))})

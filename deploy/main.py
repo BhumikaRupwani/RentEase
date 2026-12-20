@@ -15,6 +15,16 @@ async def security_headers(request, call_next):
     # Apply to all API requests, including authentication errors.
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    # This policy applies to the built application, not the separately served
+    # Swagger/ReDoc documentation which loads its own scripts from a CDN.
+    if response.headers.get("Content-Type", "").startswith("text/html") and request.url.path not in ("/docs", "/docs/oauth2-redirect", "/redoc"):
+        response.headers.setdefault("Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
+            "connect-src 'self' ws: wss:; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     return response
 
 

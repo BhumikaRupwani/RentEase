@@ -34,6 +34,8 @@ def user_from_token(token):
     try:
         claims = jwt.decode(token, SECRET, algorithms=["HS256"], audience="rentease", options={"require":["sub","exp","iat"]})
         uid = int(claims["sub"])
+        if not 0 < uid <= 2**63-1:
+            raise ValueError("Invalid account identifier")
     except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
         raise HTTPException(401, "Invalid or expired session")
     with db() as conn:

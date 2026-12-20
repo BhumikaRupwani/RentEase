@@ -260,6 +260,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(image.status_code,200)
         self.assertEqual(image.headers["content-type"],"image/jpeg")
         self.assertTrue(image.content.startswith(b"\xff\xd8"))
+        self.assertEqual(image.headers["Cache-Control"],"public, max-age=3600")
         self.assertEqual(c.get("/uploads/not-found.jpg").status_code,404)
         from backend.media import get_image
         self.assertEqual(get_image(r.json()["url"].rsplit("/",1)[1]),image.content)
@@ -270,6 +271,42 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(any(x["is_demo"] for x in c.get("/api/v1/listings",params={"city":"Nagpur"}).json()))
         self.assertEqual(c.post(f"/api/v1/listings/{self.lid}/reports",json={"reason":"Testing report"},headers=self.seeker).status_code,201)
         self.assertEqual(c.get("/api/v1/admin/reports",headers=self.owner).status_code,403)
+
+    def test_v1_safe_validation_and_large_ids(self):
+        c=self.client
+        invalid_password="secret"
+        r=c.post("/api/v1/auth/register",json={"name":"Valid Name","email":"redact@test.invalid","password":invalid_password,"role":"owner"})
+        self.assertEqual(r.status_code,422,r.text)
+        self.assertNotIn(invalid_password,r.text)
+        self.assertTrue(all("input" not in error and "ctx" not in error for error in r.json()["detail"]))
+        for body in (
+            {**self.listing,"title":"   "},
+            {**self.listing,"city":"Test\x00City"},
+            {**self.listing,"amenities":["A\x00B"]},
+        ):
+            self.assertEqual(c.post("/api/v1/listings",json=body,headers=self.owner).status_code,422)
+        self.assertEqual(c.get("/api/v1/listings",params={"search":"bad\x00term"}).status_code,422)
+        self.assertEqual(c.get("/api/v1/listings/9223372036854775808").status_code,422)
+        self.assertEqual(c.get("/api/v1/listings",params={"min_rent":9223372036854775808}).status_code,422)
+        self.assertEqual(c.post("/api/v1/conversations",json={"listing_id":9223372036854775808},headers=self.seeker).status_code,422)
+        self.assertEqual(c.get("/uploads/"+"z"*32+".jpg").status_code,404)
+        self.assertEqual(c.get("/api/v1/health").json()["version"],"1.0.0")
+
+    def test_v1_write_rate_limits(self):
+        from backend.rate_limit import WRITE_LIMITS, WINDOW_SECONDS
+        import time
+        c=self.client
+        # A distinct earlier fixed window isolates the lowered test budget
+        # from other regression requests without clearing their buckets.
+        stamp = time.time() - 2*WINDOW_SECONDS
+        with patch("backend.rate_limit.time.time",return_value=stamp), patch.dict(WRITE_LIMITS,{"report":1}):
+            path=f"/api/v1/listings/{self.lid}/reports"
+            self.assertEqual(c.post(path,json={"reason":"First synthetic rate report"},headers=self.seeker).status_code,201)
+            denied=c.post(path,json={"reason":"Second synthetic rate report"},headers=self.seeker)
+            self.assertEqual(denied.status_code,429,denied.text)
+            self.assertGreater(int(denied.headers["Retry-After"]),0)
+            # Another account does not share the authenticated write budget.
+            self.assertEqual(c.post(path,json={"reason":"Another synthetic rate report"},headers=self.outsider).status_code,201)
 
     def test_v3_migration_and_cost_fields(self):
         c=self.client

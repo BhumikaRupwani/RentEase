@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, AlertTriangle, Building2, Flag, RefreshCw, Search, ShieldCheck, Users, X } from 'lucide-react'
+import { CheckCircle2, AlertTriangle, Building2, Flag, RefreshCw, Search, ShieldCheck, Users } from 'lucide-react'
 import { api, Listing, AdminReport, AdminStats, money, formatDate } from './api'
+import Modal from './Dialog'
 
 export default function AdminDashboard({ notify }: { notify: (s: string) => void }) {
   const [tab, setTab] = useState<'listings' | 'reports'>('listings')
@@ -40,7 +41,6 @@ export default function AdminDashboard({ notify }: { notify: (s: string) => void
     }
   }, [tab, query, listingStatus, reportStatus, page])
   useEffect(() => { void load() }, [load])
-  useEffect(() => { if(!detail)return;const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')setDetail(null)};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[detail])
 
   const updateListing = async (id: number, payload: { verified?: boolean; status?: 'active' | 'inactive' | 'suspended' }) => {
     setPending('listing-' + id)
@@ -116,7 +116,7 @@ export default function AdminDashboard({ notify }: { notify: (s: string) => void
           </article>)}</div>}
         {!loading&&!error&&(page>0||(tab==='listings'?listings.length:reports.length)>=pageSize)&&<div className="admin-pagination"><button className="btn outline small" disabled={page===0} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page+1}</span><button className="btn outline small" disabled={(tab==='listings'?listings.length:reports.length)<pageSize} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
       </div>
-      {detail&&<div className="modal-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setDetail(null)}}><section className="modal wide" role="dialog" aria-modal="true" aria-label="Listing review"><header className="modal-top"><h2>{detail.title}</h2><button className="icon-btn" aria-label="Close listing review" onClick={()=>setDetail(null)}><X/></button></header><div className="admin-detail">{detail.photos.length>0&&<div className="admin-gallery">{detail.photos.map((p,i)=><img key={i} src={p} alt={'Listing photo '+(i+1)}/>)}</div>}<p><strong>Owner:</strong> {detail.owner_name} · <strong>Rent:</strong> {money(detail.rent)}/month</p><p><strong>Address:</strong> {detail.address}, {detail.locality}, {detail.city}</p><p><strong>Room:</strong> {detail.room_type} · {detail.gender} · {detail.available_beds} available beds</p><p><strong>Amenities:</strong> {detail.amenities.join(', ')||'Not specified'}</p><p><strong>Description:</strong> {detail.description}</p>{detail.is_demo&&<p className="demo-tag">Demo listing · Not eligible for verification</p>}<p className="muted">A listing review is not independent proof of ownership or safety.</p>{detail.latitude!==null&&detail.longitude!==null&&<a className="text-button" target="_blank" rel="noopener noreferrer" href={'https://www.openstreetmap.org/?mlat='+detail.latitude+'&mlon='+detail.longitude+'#map=16/'+detail.latitude+'/'+detail.longitude}>Inspect location</a>}</div></section></div>}
+      {detail&&<Modal title={detail.title} label="Listing review" closeLabel="Close listing review" close={()=>setDetail(null)} wide><div className="admin-detail">{detail.photos.length>0&&<div className="admin-gallery">{detail.photos.map((p,i)=><img key={i} src={p} alt={'Listing photo '+(i+1)}/>)}</div>}<p><strong>Owner:</strong> {detail.owner_name} · <strong>Rent:</strong> {money(detail.rent)}/month</p><p><strong>Address:</strong> {detail.address}, {detail.locality}, {detail.city}</p><p><strong>Room:</strong> {detail.room_type} · {detail.gender} · {detail.available_beds} available beds</p><p><strong>Amenities:</strong> {detail.amenities.join(', ')||'Not specified'}</p><p><strong>Description:</strong> {detail.description}</p>{detail.is_demo&&<p className="demo-tag">Demo listing · Not eligible for verification</p>}<p className="muted">A listing review is not independent proof of ownership or safety.</p>{detail.latitude!==null&&detail.longitude!==null&&<a className="text-button" target="_blank" rel="noopener noreferrer" href={'https://www.openstreetmap.org/?mlat='+detail.latitude+'&mlon='+detail.longitude+'#map=16/'+detail.latitude+'/'+detail.longitude}>Inspect location</a>}</div></Modal>}
       <p className="admin-footnote"><ShieldCheck size={15}/> Report decisions do not automatically change a listing’s visibility. Review the listing before taking separate moderation action.</p>
     </section>
   )
