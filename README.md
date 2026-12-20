@@ -86,6 +86,14 @@ The college-search feature ranks and filters listings using estimated straight-l
 
 Smart matches use explainable, deterministic preferences (budget, amenities, distance and update freshness); the score is a heuristic, not a trained ML model or a guarantee of suitability. Actual commute routes and travel times are not calculated.
 
+## V0.3: comparison, cost estimates, availability and safety
+
+Compare rooms side by side by rent, deposit, amenities, location and availability. The calculator separates recurring monthly expenses from the one-time deposit and allows the seeker to enter their own travel and living-cost estimates. Owner-provided costs are optional: unknown costs are not included as confirmed charges. Estimates are not bills or payment commitments.
+
+Owners can explicitly reconfirm availability; creating a listing or changing its vacancy count also records a confirmation. Recent confirmation means within seven days; older or unconfirmed listings should be checked with the owner. A confirmation is a timestamped owner statement, not a guarantee of vacancy or an independent safety verification.
+
+Users can block and unblock contacts; blocking prevents new direct messages and visit requests between the two accounts in either direction while retaining existing conversation history. Blocking also cancels pending or accepted visits between the two accounts; unblocking does not restore cancelled visits. Listing reports and administrative moderation remain available. Always arrange a safe in-person viewing, verify the property and owner independently, and avoid paying before checking the accommodation. Do not disclose sensitive personal or financial information through chat.
+
 ## Test
 
 ```bash
@@ -94,7 +102,7 @@ python -m pytest backend/tests -q
 cd frontend && npm ci && npm run build
 ```
 
-Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises both V0.1 and V0.2 journeys. Do not run it against real property or user data.
+Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises V0.1, V0.2 and V0.3 journeys. Do not run it against real property or user data.
 
 ## Deployment
 
@@ -108,6 +116,6 @@ To deploy: open [Render Blueprint setup](https://dashboard.render.com/blueprint/
 
 MVP: registration/login, owner and seeker workflows, listing management, multiple photos, search and filtering, maps, saved rooms, private conversations, visit requests and vacancy management.
 
-V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. Before a genuine public launch: verified owner identity and operational moderation; blocking controls and stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. Roommate matching and additional notifications remain future work.
+V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. V0.3 adds room comparison, a monthly and move-in budget calculator, confirmed availability, optional owner-provided recurring expenses, and contact blocking. Before a genuine public launch: verified owner identity and operational moderation; stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. Roommate matching and additional notifications remain future work.
 
 No real properties, tenants, reviews or verification claims are implied by the sample data.

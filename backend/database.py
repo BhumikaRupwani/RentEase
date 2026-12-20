@@ -25,7 +25,7 @@ class DB:
         return [dict(row) for row in self.execute(sql, params).fetchall()]
 
 @contextmanager
-def db():
+def db(write=False):
     if POSTGRES:
         connection = psycopg.connect(DATABASE_URL.replace("postgres://", "postgresql://", 1), row_factory=dict_row)
     else:
@@ -33,6 +33,8 @@ def db():
         connection = sqlite3.connect(path, timeout=10)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
+        if write:
+            connection.execute("BEGIN IMMEDIATE")
     try:
         yield DB(connection)
         connection.commit()
@@ -71,10 +73,33 @@ def init_db():
         f"""CREATE TABLE IF NOT EXISTS reports (
             id {pk}, listing_id BIGINT NOT NULL REFERENCES listings(id), reporter_id BIGINT NOT NULL REFERENCES users(id),
             reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS user_blocks (
+            blocker_id BIGINT NOT NULL REFERENCES users(id), blocked_id BIGINT NOT NULL REFERENCES users(id),
+            created_at TEXT NOT NULL, CHECK(blocker_id<>blocked_id), PRIMARY KEY(blocker_id,blocked_id))""",
         "CREATE INDEX IF NOT EXISTS idx_listings_city ON listings(city,status)",
         "CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id,id)",
         "CREATE INDEX IF NOT EXISTS idx_visits_seeker ON visits(seeker_id,owner_id)",
     ]
-    with db() as conn:
+    with db(write=True) as conn:
+        if POSTGRES:
+            # Serialize startup migrations when multiple workers start together.
+            conn.execute("SELECT pg_advisory_xact_lock(536910233)")
         for query in tables:
             conn.execute(query)
+        # V0.3 migration: legacy listings deliberately remain "unknown" until
+        # the owner confirms. General edits are not proof of availability.
+        columns = {
+            "availability_confirmed_at": "TEXT",
+            "utilities_cost": "INTEGER CHECK (utilities_cost >= 0)",
+            "food_cost": "INTEGER CHECK (food_cost >= 0)",
+            "other_cost": "INTEGER CHECK (other_cost >= 0)",
+        }
+        if POSTGRES:
+            for name, definition in columns.items():
+                conn.execute(f"ALTER TABLE listings ADD COLUMN IF NOT EXISTS {name} {definition}")
+        else:
+            existing = {r["name"] for r in conn.all("PRAGMA table_info(listings)")}
+            for name, definition in columns.items():
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {definition}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_listings_available_at ON listings(availability_confirmed_at)")

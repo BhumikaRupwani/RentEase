@@ -28,10 +28,32 @@ from PIL import Image
 from backend.main import app
 from backend.bootstrap import bootstrap_admin
 from backend.campuses import load_campuses
+from backend.database import db,init_db,POSTGRES
 
 class ApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Begin with an actual V0.2 database, including a populated listing.
+        # Production startup must migrate its old schema without inventing dates or costs.
+        pk="BIGSERIAL PRIMARY KEY" if POSTGRES else "INTEGER PRIMARY KEY"
+        with db() as conn:
+            conn.execute(f"""CREATE TABLE users (
+                id {pk}, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('owner','seeker','admin')), created_at TEXT NOT NULL)""")
+            conn.execute(f"""CREATE TABLE listings (
+                id {pk}, owner_id BIGINT NOT NULL REFERENCES users(id), title TEXT NOT NULL, description TEXT NOT NULL,
+                city TEXT NOT NULL, locality TEXT NOT NULL, address TEXT NOT NULL,
+                rent INTEGER NOT NULL CHECK(rent>0), deposit INTEGER NOT NULL CHECK(deposit>=0),
+                room_type TEXT NOT NULL, gender TEXT NOT NULL, available_beds INTEGER NOT NULL CHECK(available_beds>=0),
+                amenities TEXT NOT NULL, photos TEXT NOT NULL, latitude REAL, longitude REAL, updated_at TEXT NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', is_demo INTEGER NOT NULL DEFAULT 0)""")
+            cls.legacy_stamp="2025-01-01T00:00:00+00:00"
+            cls.legacy_owner=conn.one("INSERT INTO users(name,email,password_hash,role,created_at) VALUES(?,?,?,?,?) RETURNING id",
+                ("Legacy Fixture","legacy@test.invalid","invalid-password-hash","owner",cls.legacy_stamp))["id"]
+            cls.legacy_id=conn.one("""INSERT INTO listings(owner_id,title,description,city,locality,address,rent,deposit,room_type,
+                gender,available_beds,amenities,photos,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                (cls.legacy_owner,"Legacy fixture room","Fictional V0.2 record","Migration Fixture","Fixture area","",
+                 1234,5678,"Private room","Any",1,"[]","[]",cls.legacy_stamp))["id"]
         cls.client=TestClient(app)
         cls.client.__enter__()
         cls.owner=cls.signup("Alice", "owner")
@@ -248,6 +270,131 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(any(x["is_demo"] for x in c.get("/api/v1/listings",params={"city":"Nagpur"}).json()))
         self.assertEqual(c.post(f"/api/v1/listings/{self.lid}/reports",json={"reason":"Testing report"},headers=self.seeker).status_code,201)
         self.assertEqual(c.get("/api/v1/admin/reports",headers=self.owner).status_code,403)
+
+    def test_v3_migration_and_cost_fields(self):
+        c=self.client
+        # Calling the migration again is safe. Existing data is unchanged.
+        init_db()
+        legacy=c.get(f"/api/v1/listings/{self.legacy_id}").json()
+        self.assertEqual(legacy["owner_id"],self.legacy_owner)
+        self.assertEqual(legacy["updated_at"],self.legacy_stamp)
+        self.assertEqual(legacy["rent"],1234)
+        self.assertEqual(legacy["deposit"],5678)
+        self.assertIsNone(legacy["availability_confirmed_at"])
+        self.assertEqual(legacy["availability_freshness"],"unknown")
+        for field in ("utilities_cost","food_cost","other_cost"):
+            self.assertIsNone(legacy[field])
+        self.assertEqual(c.get("/api/v1/listings",params={"city":"Migration Fixture","fresh_only":True}).json(),[])
+        sample={**self.listing,"city":"Cost Fixture","utilities_cost":0,"food_cost":1200,"other_cost":None}
+        created=c.post("/api/v1/listings",json=sample,headers=self.owner)
+        self.assertEqual(created.status_code,201,created.text)
+        row=created.json()
+        self.assertEqual((row["utilities_cost"],row["food_cost"],row["other_cost"]),(0,1200,None))
+        path=f"/api/v1/listings/{row['id']}"
+        self.assertEqual(c.patch(path,json={"food_cost":0,"other_cost":350},headers=self.outsider).status_code,403)
+        r=c.patch(path,json={"food_cost":None,"other_cost":350},headers=self.owner)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((r.json()["utilities_cost"],r.json()["food_cost"],r.json()["other_cost"]),(0,None,350))
+        self.assertEqual(c.patch(path,json={"utilities_cost":-1},headers=self.owner).status_code,422)
+        self.assertEqual(c.post("/api/v1/listings",json={**sample,"food_cost":-20},headers=self.owner).status_code,422)
+        self.assertEqual(c.get(path).json()["other_cost"],350)
+
+    def test_v3_availability_freshness(self):
+        c=self.client
+        created=c.post("/api/v1/listings",json={**self.listing,"city":"Freshness Fixture"},headers=self.owner)
+        self.assertEqual(created.status_code,201,created.text)
+        row=created.json()
+        lid=row["id"]; path=f"/api/v1/listings/{lid}"
+        confirm=path+"/confirm-availability"
+        params={"city":"Freshness Fixture","fresh_only":True}
+        self.assertEqual(row["availability_freshness"],"fresh")
+        self.assertTrue(row["availability_confirmed_at"])
+        self.assertEqual(c.get("/api/v1/listings",params=params).json()[0]["id"],lid)
+        stale_stamp=(datetime.now(timezone.utc)-timedelta(days=8)).isoformat()
+        with db() as conn:
+            conn.execute("UPDATE listings SET availability_confirmed_at=? WHERE id=?",(stale_stamp,lid))
+        self.assertEqual(c.get(path).json()["availability_freshness"],"stale")
+        self.assertEqual(c.get("/api/v1/listings",params=params).json(),[])
+        edited=c.patch(path,json={"description":"Unrelated changes cannot renew availability"},headers=self.owner).json()
+        self.assertEqual(edited["availability_confirmed_at"],stale_stamp)
+        self.assertEqual(edited["availability_freshness"],"stale")
+        self.assertEqual(c.patch(path,json={"available_beds":row["available_beds"]},headers=self.owner).json()["availability_freshness"],"stale")
+        self.assertEqual(c.post(confirm).status_code,401)
+        for actor in (self.seeker,self.outsider,self.admin):
+            self.assertEqual(c.post(confirm,headers=actor).status_code,403)
+        confirmed=c.post(confirm,headers=self.owner).json()
+        self.assertEqual(confirmed["availability_freshness"],"fresh")
+        self.assertNotEqual(confirmed["availability_confirmed_at"],stale_stamp)
+        self.assertEqual(c.get("/api/v1/listings",params=params).json()[0]["id"],lid)
+        with db() as conn:
+            conn.execute("UPDATE listings SET availability_confirmed_at=NULL WHERE id=?",(lid,))
+        refreshed=c.patch(path,json={"available_beds":1},headers=self.owner).json()
+        self.assertEqual(refreshed["availability_freshness"],"fresh")
+        self.assertEqual(c.patch(path,json={"available_beds":0},headers=self.owner).json()["availability_freshness"],"fresh")
+        self.assertEqual(c.get("/api/v1/listings",params=params).json(),[])
+        self.assertEqual(c.get("/api/v1/listings",params={**params,"available_only":False}).json()[0]["id"],lid)
+        c.patch(path,json={"status":"inactive"},headers=self.owner)
+        self.assertEqual(c.post(confirm,headers=self.owner).status_code,403)
+        c.patch(path,json={"status":"active"},headers=self.owner)
+        c.patch(f"/api/v1/admin/listings/{lid}",json={"status":"suspended"},headers=self.admin)
+        self.assertEqual(c.post(confirm,headers=self.owner).status_code,403)
+
+    def test_v3_blocking_and_privacy(self):
+        c=self.client
+        owner_id=c.get("/api/v1/auth/me",headers=self.owner).json()["id"]
+        seeker_id=c.get("/api/v1/auth/me",headers=self.seeker).json()["id"]
+        owner_block=f"/api/v1/blocks/{owner_id}"
+        seeker_block=f"/api/v1/blocks/{seeker_id}"
+        self.assertEqual(c.get("/api/v1/blocks").status_code,401)
+        self.assertEqual(c.post(owner_block,headers=self.owner).status_code,400)
+        self.assertEqual(c.post(seeker_block,headers=self.outsider).status_code,404)
+        self.assertEqual(c.post("/api/v1/blocks/99999999",headers=self.seeker).status_code,404)
+        # Public listing owner may be blocked even before a chat exists.
+        row=c.post("/api/v1/listings",json={**self.listing,"city":"Block Fixture"},headers=self.owner).json()
+        lid=row["id"]
+        conv={"listing_id":lid}
+        visit={"listing_id":lid,"scheduled_at":(datetime.now(timezone.utc)+timedelta(days=2)).isoformat(),"note":"Fixture visit"}
+        self.assertEqual(c.post(owner_block,headers=self.seeker).status_code,200)
+        self.assertEqual(c.post("/api/v1/conversations",json=conv,headers=self.seeker).status_code,403)
+        self.assertEqual(c.post("/api/v1/visits",json=visit,headers=self.seeker).status_code,403)
+        self.assertEqual(c.delete(owner_block,headers=self.seeker).status_code,200)
+        convo=c.post("/api/v1/conversations",json=conv,headers=self.seeker).json()
+        cid=convo["id"]; path=f"/api/v1/conversations/{cid}/messages"
+        self.assertEqual(convo["other_user_id"],owner_id)
+        self.assertFalse(convo["interaction_blocked"])
+        c.post(path,json={"body":"Fixture history"},headers=self.seeker)
+        vid=c.post("/api/v1/visits",json=visit,headers=self.seeker).json()["id"]
+        accepted_id=c.post("/api/v1/visits",json=visit,headers=self.seeker).json()["id"]
+        c.patch(f"/api/v1/visits/{accepted_id}",json={"status":"accepted"},headers=self.owner)
+        # Owner blocks seeker; both chat directions and visit initiation disabled.
+        for _ in range(2):
+            self.assertEqual(c.post(seeker_block,headers=self.owner).json(),{"blocked":True})
+        self.assertEqual(c.get("/api/v1/blocks",headers=self.owner).json(),[{"user_id":seeker_id,"name":"Bob"}])
+        for actor in (self.seeker,self.outsider):
+            self.assertEqual(c.get("/api/v1/blocks",headers=actor).json(),[])
+        for actor,other_id,blocked_by_me in ((self.owner,seeker_id,True),(self.seeker,owner_id,False)):
+            current=next(x for x in c.get("/api/v1/conversations",headers=actor).json() if x["id"]==cid)
+            self.assertTrue(current["interaction_blocked"])
+            self.assertEqual(current["other_user_id"],other_id)
+            self.assertEqual(current["blocked_by_me"],blocked_by_me)
+            self.assertEqual(c.post(path,json={"body":"Must not send"},headers=actor).status_code,403)
+            self.assertEqual([x["body"] for x in c.get(path,headers=actor).json()],["Fixture history"])
+            statuses={x["id"]:x["status"] for x in c.get("/api/v1/visits",headers=actor).json()}
+            self.assertEqual((statuses[vid],statuses[accepted_id]),("cancelled","cancelled"))
+        self.assertEqual(c.post("/api/v1/conversations",json=conv,headers=self.seeker).status_code,403)
+        self.assertEqual(c.post("/api/v1/visits",json=visit,headers=self.seeker).status_code,403)
+        self.assertEqual(c.patch(f"/api/v1/visits/{vid}",json={"status":"accepted"},headers=self.owner).status_code,403)
+        self.assertEqual(c.get(path,headers=self.outsider).status_code,404)
+        # Both may block independently; removing one direction does not clear the other.
+        self.assertEqual(c.post(owner_block,headers=self.seeker).status_code,200)
+        self.assertEqual(c.delete(seeker_block,headers=self.owner).json(),{"blocked":False})
+        self.assertEqual(c.post(path,json={"body":"Still blocked"},headers=self.owner).status_code,403)
+        self.assertEqual(c.delete(owner_block,headers=self.seeker).json(),{"blocked":False})
+        self.assertEqual(c.delete(owner_block,headers=self.seeker).json(),{"blocked":False})
+        self.assertEqual(c.post(path,json={"body":"Resumed after unblock"},headers=self.owner).status_code,201)
+        statuses={x["id"]:x["status"] for x in c.get("/api/v1/visits",headers=self.seeker).json()}
+        self.assertEqual((statuses[vid],statuses[accepted_id]),("cancelled","cancelled"))
+        self.assertEqual(c.post("/api/v1/visits",json=visit,headers=self.seeker).status_code,201)
 
 def tearDownModule():
     if test_url and test_url.startswith(("postgres://","postgresql://")):

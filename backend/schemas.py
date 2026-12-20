@@ -33,6 +33,10 @@ class ListingInput(BaseModel):
     address: str = Field(default="",max_length=250)
     rent: int = Field(gt=0,le=1000000)
     deposit: int = Field(default=0,ge=0,le=3000000)
+    # None means not disclosed; zero means covered/no additional cost.
+    utilities_cost: int | None = Field(default=None,ge=0,le=1000000)
+    food_cost: int | None = Field(default=None,ge=0,le=1000000)
+    other_cost: int | None = Field(default=None,ge=0,le=1000000)
     room_type: Literal["Private room","Shared room","PG","Studio"]
     gender: Literal["Any","Women only","Men only"] = "Any"
     available_beds: int = Field(default=1,ge=0,le=1000)

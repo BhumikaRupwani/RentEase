@@ -1,6 +1,6 @@
 """RentEase API. All owner actions and conversations enforce server-side authorization."""
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import asyncio
 import io
 import json
@@ -43,7 +43,7 @@ async def lifespan(app):
     bootstrap_admin()
     yield
 
-app=FastAPI(title="RentEase API",version="0.2.0",lifespan=lifespan)
+app=FastAPI(title="RentEase API",version="0.3.0",lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(","),
                    allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
 api=APIRouter(prefix="/api/v1")
@@ -78,12 +78,24 @@ def login(data:Login,request:Request):
 def me(user=Depends(current_user)):
     return user
 
+FRESH_DAYS = 7
+
 LISTING_QUERY="SELECT l.*,u.name AS owner_name FROM listings l JOIN users u ON l.owner_id=u.id"
 def listing_out(row):
     row=dict(row)
     for field in ("amenities","photos"): row[field]=json.loads(row[field])
     row["verified"]=bool(row["verified"])
     row["is_demo"]=bool(row["is_demo"])
+    stamp=row["availability_confirmed_at"]
+    row["availability_freshness"]="unknown"
+    if stamp:
+        try:
+            confirmed=datetime.fromisoformat(stamp)
+            if confirmed.tzinfo is None:
+                confirmed=confirmed.replace(tzinfo=timezone.utc)
+            row["availability_freshness"]="fresh" if confirmed >= datetime.now(timezone.utc)-timedelta(days=FRESH_DAYS) else "stale"
+        except (ValueError,TypeError):
+            row["availability_confirmed_at"]=None
     return row
 
 def listing_get(conn, listing_id):
@@ -113,11 +125,11 @@ def rank_match(listing, max_rent, radius_km, preferred):
     component(25,1 if beds>0 else 0,f"{beds} beds available" if beds>0 else None)
     component(15,1 if listing["verified"] else 0,"Verified property" if listing["verified"] else None)
     try:
-        timestamp=datetime.fromisoformat(listing["updated_at"])
+        timestamp=datetime.fromisoformat(listing["availability_confirmed_at"])
         if timestamp.tzinfo is None:
             timestamp=timestamp.replace(tzinfo=timezone.utc)
         days=max(0,(datetime.now(timezone.utc)-timestamp).total_seconds()/86400)
-        component(15,max(0,1-days/30),"Updated in the past 7 days" if days<=7 else None)
+        component(15,max(0,1-days/30),"Availability confirmed in the past 7 days" if days<=FRESH_DAYS else None)
     except (ValueError,TypeError):
         component(15,0)
     if max_rent and max_rent>0:
@@ -138,7 +150,7 @@ def rank_match(listing, max_rent, radius_km, preferred):
 
 @api.get("/listings")
 def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge=0), max_rent:int|None=Query(default=None,ge=0),
-             room_type:str="",gender:str="",amenities:str="",available_only:bool=True,
+             room_type:str="",gender:str="",amenities:str="",available_only:bool=True,fresh_only:bool=False,
              latitude:float|None=Query(default=None,ge=-90,le=90),longitude:float|None=Query(default=None,ge=-180,le=180),
              radius_km:float|None=Query(default=None,gt=0,le=100),sort:str="recent",
              campus_id:str="",preferred_amenities:str=""):
@@ -159,6 +171,9 @@ def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge
     if campus and campus.is_demo: where.append("l.is_demo=1")
     if campus and not campus.is_demo: where.append("l.is_demo=0")
     if available_only: where.append("l.available_beds>0")
+    if fresh_only:
+        where.append("l.availability_confirmed_at>=?")
+        params.append((datetime.now(timezone.utc)-timedelta(days=FRESH_DAYS)).isoformat())
     if search:
         like="%"+search.strip().lower()+"%"
         where.append("(LOWER(l.title) LIKE ? OR LOWER(l.description) LIKE ? OR LOWER(l.locality) LIKE ? OR LOWER(l.city) LIKE ?)")
@@ -214,7 +229,7 @@ def listing_values(data):
 @api.post("/listings",status_code=201)
 def create_listing(data:ListingInput,user=Depends(current_user)):
     require_role(user,"owner")
-    vals={"owner_id":user["id"],**listing_values(data)}
+    vals={"owner_id":user["id"],**listing_values(data),"availability_confirmed_at":now()}
     keys=list(vals)
     with db() as conn:
         row=conn.one(f"INSERT INTO listings({','.join(keys)}) VALUES({','.join(['?']*len(keys))}) RETURNING id",list(vals.values()))
@@ -233,10 +248,23 @@ def update_listing(listing_id:int,data:dict,user=Depends(current_user)):
         except Exception as exc: raise HTTPException(422,"Invalid listing details") from exc
         vals=listing_values(parsed)
         vals["verified"]=0
+        if parsed.available_beds != old["available_beds"]:
+            vals["availability_confirmed_at"]=now()
         row=conn.one("UPDATE listings SET "+",".join(f"{k}=?" for k in vals)+
                      " WHERE id=? AND owner_id=? AND status<>'suspended' RETURNING id",
                      [*vals.values(),listing_id,user["id"]])
         if not row: raise HTTPException(403,"This listing is suspended pending moderation")
+        return listing_out(listing_get(conn,listing_id))
+
+@api.post("/listings/{listing_id}/confirm-availability")
+def confirm_availability(listing_id:int,user=Depends(current_user)):
+    require_role(user,"owner")
+    with db() as conn:
+        old=listing_get(conn,listing_id)
+        if old["owner_id"]!=user["id"]: raise HTTPException(403,"You do not own this property")
+        row=conn.one("UPDATE listings SET availability_confirmed_at=? WHERE id=? AND owner_id=? AND status='active' RETURNING id",
+                     (now(),listing_id,user["id"]))
+        if not row: raise HTTPException(403,"Only active listings can be confirmed")
         return listing_out(listing_get(conn,listing_id))
 
 @api.delete("/listings/{listing_id}")
@@ -297,10 +325,67 @@ def unfavorite(listing_id:int,user=Depends(current_user)):
     with db() as conn: conn.execute("DELETE FROM favorites WHERE user_id=? AND listing_id=?",(user["id"],listing_id))
     return {"saved":False}
 
+def lock_interaction(conn, first, second):
+    # PostgreSQL locks both user rows in a consistent order. SQLite's
+    # BEGIN IMMEDIATE serializes writes before any reads instead.
+    if POSTGRES:
+        conn.execute("SELECT id FROM users WHERE id IN (?,?) ORDER BY id FOR UPDATE", (first,second)).fetchall()
+
+def block_flags(conn, user_id, other_id):
+    own=bool(conn.one("SELECT 1 AS found FROM user_blocks WHERE blocker_id=? AND blocked_id=?", (user_id, other_id)))
+    blocked=own or bool(conn.one("SELECT 1 AS found FROM user_blocks WHERE blocker_id=? AND blocked_id=?", (other_id,user_id)))
+    return own,blocked
+
+def require_interaction(conn,first,second):
+    lock_interaction(conn,first,second)
+    if block_flags(conn,first,second)[1]:
+        raise HTTPException(403,"Interaction unavailable")
+
+@api.get("/blocks")
+def list_blocks(user=Depends(current_user)):
+    with db() as conn:
+        return conn.all("""SELECT b.blocked_id AS user_id,u.name FROM user_blocks b JOIN users u ON b.blocked_id=u.id
+                            WHERE b.blocker_id=? ORDER BY b.created_at DESC,b.blocked_id""",(user["id"],))
+
+def eligible_block_target(conn,user,other_id):
+    if user["id"]==other_id:
+        raise HTTPException(400,"Cannot block your own account")
+    if user["role"] not in ("owner","seeker"):
+        raise HTTPException(403,"Not available for this account")
+    owner_id,seeker_id=(user["id"],other_id) if user["role"]=="owner" else (other_id,user["id"])
+    contact=(conn.one("SELECT 1 AS found FROM conversations WHERE owner_id=? AND seeker_id=? LIMIT 1",(owner_id,seeker_id)) or
+             conn.one("SELECT 1 AS found FROM visits WHERE owner_id=? AND seeker_id=? LIMIT 1",(owner_id,seeker_id)))
+    public_listing=user["role"]=="seeker" and conn.one("SELECT 1 AS found FROM listings WHERE owner_id=? AND status='active' LIMIT 1",(other_id,))
+    existing=conn.one("SELECT 1 AS found FROM user_blocks WHERE blocker_id=? AND blocked_id=?",(user["id"],other_id))
+    if not (contact or public_listing or existing):
+        raise HTTPException(404,"Account unavailable")
+    return owner_id,seeker_id
+
+@api.post("/blocks/{user_id}")
+def block_user(user_id:int,user=Depends(current_user)):
+    with db(write=True) as conn:
+        owner_id,seeker_id=eligible_block_target(conn,user,user_id)
+        lock_interaction(conn,user["id"],user_id)
+        conn.execute("INSERT INTO user_blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                     (user["id"],user_id,now()))
+        conn.execute("UPDATE visits SET status='cancelled' WHERE owner_id=? AND seeker_id=? AND status IN ('pending','accepted')",
+                     (owner_id,seeker_id))
+        return {"blocked":True}
+
+@api.delete("/blocks/{user_id}")
+def unblock_user(user_id:int,user=Depends(current_user)):
+    with db(write=True) as conn:
+        lock_interaction(conn,user["id"],user_id)
+        conn.execute("DELETE FROM user_blocks WHERE blocker_id=? AND blocked_id=?",(user["id"],user_id))
+        return {"blocked":False}
+
 CONVERSATION_QUERY="""SELECT c.*,l.title AS listing_title,s.name AS seeker_name,o.name AS owner_name,
     (SELECT body FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message
     FROM conversations c JOIN listings l ON l.id=c.listing_id JOIN users s ON s.id=c.seeker_id JOIN users o ON o.id=c.owner_id"""
-def conversation_out(row,user):
+def conversation_out(conn,row,user):
+    other_id=row["owner_id"] if user["id"]==row["seeker_id"] else row["seeker_id"]
+    row["other_user_id"]=other_id
+    row["blocked_by_me"],row["interaction_blocked"]=block_flags(conn,user["id"],other_id)
     row["other_name"]=row["owner_name"] if user["id"]==row["seeker_id"] else row["seeker_name"]
     row["last_message"]=row["last_message"] or ""
     return row
@@ -313,18 +398,19 @@ def authorized_conversation(conn,cid,user):
 @api.get("/conversations")
 def conversations(user=Depends(current_user)):
     with db() as conn:
-        return [conversation_out(x,user) for x in conn.all(CONVERSATION_QUERY+" WHERE c.owner_id=? OR c.seeker_id=? ORDER BY c.updated_at DESC",(user["id"],user["id"]))]
+        return [conversation_out(conn,x,user) for x in conn.all(CONVERSATION_QUERY+" WHERE c.owner_id=? OR c.seeker_id=? ORDER BY c.updated_at DESC",(user["id"],user["id"]))]
 
 @api.post("/conversations",status_code=201)
 def begin_conversation(data:ConversationInput,user=Depends(current_user)):
     require_role(user,"seeker")
-    with db() as conn:
+    with db(write=True) as conn:
         listing=listing_get(conn,data.listing_id)
         if listing["status"]!="active": raise HTTPException(404,"Listing unavailable")
+        require_interaction(conn,user["id"],listing["owner_id"])
         conn.execute("""INSERT INTO conversations(listing_id,seeker_id,owner_id,updated_at) VALUES(?,?,?,?)
                      ON CONFLICT(listing_id,seeker_id) DO NOTHING""",(data.listing_id,user["id"],listing["owner_id"],now()))
         row=conn.one(CONVERSATION_QUERY+" WHERE c.listing_id=? AND c.seeker_id=?",(data.listing_id,user["id"]))
-        return conversation_out(row,user)
+        return conversation_out(conn,row,user)
 
 MESSAGE_QUERY="SELECT m.*,u.name AS sender_name FROM messages m JOIN users u ON m.sender_id=u.id"
 @api.get("/conversations/{cid}/messages")
@@ -335,8 +421,9 @@ def messages(cid:int,user=Depends(current_user),after_id:int=Query(default=0,ge=
 
 @api.post("/conversations/{cid}/messages",status_code=201)
 def send_message(cid:int,data:MessageInput,user=Depends(current_user)):
-    with db() as conn:
-        authorized_conversation(conn,cid,user)
+    with db(write=True) as conn:
+        row=authorized_conversation(conn,cid,user)
+        require_interaction(conn,row["seeker_id"],row["owner_id"])
         stamp=now()
         mid=conn.one("INSERT INTO messages(conversation_id,sender_id,body,created_at) VALUES(?,?,?,?) RETURNING id",
                      (cid,user["id"],data.body,stamp))["id"]
@@ -377,9 +464,10 @@ def visits(user=Depends(current_user)):
 @api.post("/visits",status_code=201)
 def request_visit(data:VisitInput,user=Depends(current_user)):
     require_role(user,"seeker")
-    with db() as conn:
+    with db(write=True) as conn:
         listing=listing_get(conn,data.listing_id)
         if listing["status"]!="active" or not listing["available_beds"]: raise HTTPException(400,"Listing unavailable")
+        require_interaction(conn,user["id"],listing["owner_id"])
         vid=conn.one("""INSERT INTO visits(listing_id,seeker_id,owner_id,scheduled_at,note,status,created_at)
                         VALUES(?,?,?,?,?,?,?) RETURNING id""",
                      (data.listing_id,user["id"],listing["owner_id"],data.scheduled_at.isoformat(),data.note,"pending",now()))["id"]
@@ -387,9 +475,11 @@ def request_visit(data:VisitInput,user=Depends(current_user)):
 
 @api.patch("/visits/{vid}")
 def visit_status(vid:int,data:VisitStatus,user=Depends(current_user)):
-    with db() as conn:
+    with db(write=True) as conn:
         row=conn.one(VISIT_QUERY+" WHERE v.id=?",(vid,))
         if not row or user["id"] not in (row["seeker_id"],row["owner_id"]): raise HTTPException(404,"Visit not found")
+        if data.status=="accepted":
+            require_interaction(conn,row["seeker_id"],row["owner_id"])
         allowed={"pending":{"accepted","declined"},"accepted":{"completed"}} if user["id"]==row["owner_id"] else {}
         options=allowed.get(row["status"],set())
         if row["status"] in ("pending","accepted"): options=options|{"cancelled"}
