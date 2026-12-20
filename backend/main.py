@@ -1,27 +1,34 @@
 """RentEase API. All owner actions and conversations enforce server-side authorization."""
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 import asyncio
 import io
 import json
 import os
 import uuid
+from typing import Literal
 from math import asin, cos, radians, sin, sqrt
 
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, UploadFile, File, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, UploadFile, File, WebSocket, WebSocketDisconnect, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 
 from .database import db, init_db, POSTGRES
-from .schemas import Register, Login, ListingInput, ConversationInput, MessageInput, VisitInput, VisitStatus, ReportInput
+from .schemas import (Register, Login, ListingInput, ConversationInput, MessageInput, VisitInput,
+                      VisitStatus, ReportInput, ListingModeration, ReportModeration)
 from .security import hash_password, check_password, current_user, require_role, token_for, user_from_token
 from .seed import seed_demo
+from .campuses import load_campuses
+from .media import init_media_table, store_image, get_image
+from .bootstrap import bootstrap_admin
+from .rate_limit import init_rate_limit_table, check_auth_rate
 
 DEMO_SEED=os.getenv("DEMO_SEED","0" if os.getenv("ENVIRONMENT")=="production" else "1").lower() in ("1","true","yes")
 if os.getenv("ENVIRONMENT")=="production" and DEMO_SEED:
     raise RuntimeError("DEMO_SEED must remain disabled in production")
+if os.getenv("ENVIRONMENT")=="production" and not POSTGRES:
+    raise RuntimeError("Production requires DATABASE_URL pointing to PostgreSQL")
+CAMPUSES=load_campuses(DEMO_SEED)
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -29,25 +36,26 @@ def now():
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    init_media_table()
+    init_rate_limit_table()
     if DEMO_SEED:
         seed_demo()
+    bootstrap_admin()
     yield
 
-app=FastAPI(title="RentEase API",version="0.1.0",lifespan=lifespan)
+app=FastAPI(title="RentEase API",version="0.2.0",lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","http://localhost:5173,http://127.0.0.1:5173").split(","),
                    allow_credentials=False,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
-UPLOAD_DIR=Path(os.getenv("UPLOAD_DIR",str(Path(__file__).parent/"uploads")))
-UPLOAD_DIR.mkdir(parents=True,exist_ok=True)
-app.mount("/uploads",StaticFiles(directory=UPLOAD_DIR),name="uploads")
 api=APIRouter(prefix="/api/v1")
 
 @api.get("/health")
 def health():
     with db() as conn: conn.one("SELECT 1 AS ok")
-    return {"status":"ok","database":"postgresql" if POSTGRES else "sqlite","demo_seed":DEMO_SEED}
+    return {"status":"ok","version":app.version,"database":"postgresql" if POSTGRES else "sqlite","demo_seed":DEMO_SEED}
 
 @api.post("/auth/register",status_code=201)
-def register(data:Register):
+def register(data:Register,request:Request):
+    check_auth_rate(request,"register",data.email)
     password_hash=hash_password(data.password)
     with db() as conn:
         user=conn.one("""INSERT INTO users(name,email,password_hash,role,created_at) VALUES(?,?,?,?,?)
@@ -57,7 +65,8 @@ def register(data:Register):
     return {"access_token":token_for(user),"user":user,"token_type":"bearer"}
 
 @api.post("/auth/login")
-def login(data:Login):
+def login(data:Login,request:Request):
+    check_auth_rate(request,"login",data.email.strip().lower())
     with db() as conn:
         user=conn.one("SELECT * FROM users WHERE email=?",(data.email.strip().lower(),))
     if not user or not check_password(data.password,user["password_hash"]):
@@ -87,13 +96,68 @@ def distance_km(lat1,lon1,lat2,lon2):
     a=sin(dlat/2)**2+cos(radians(lat1))*cos(radians(lat2))*sin(dlon/2)**2
     return 6371*2*asin(sqrt(max(0,min(1,a))))
 
+@api.get("/campuses")
+def campuses():
+    return [c.model_dump() for c in CAMPUSES.values()]
+
+def rank_match(listing, max_rent, radius_km, preferred):
+    """Explainable weighted rules; not a learned model or likelihood estimate."""
+    points,total,reasons=0.,0.,[]
+    def component(weight,value,reason=None):
+        nonlocal points,total
+        total += weight
+        points += weight*max(0.,min(1.,value))
+        if reason:
+            reasons.append(reason)
+    beds=listing["available_beds"]
+    component(25,1 if beds>0 else 0,f"{beds} beds available" if beds>0 else None)
+    component(15,1 if listing["verified"] else 0,"Verified property" if listing["verified"] else None)
+    try:
+        timestamp=datetime.fromisoformat(listing["updated_at"])
+        if timestamp.tzinfo is None:
+            timestamp=timestamp.replace(tzinfo=timezone.utc)
+        days=max(0,(datetime.now(timezone.utc)-timestamp).total_seconds()/86400)
+        component(15,max(0,1-days/30),"Updated in the past 7 days" if days<=7 else None)
+    except (ValueError,TypeError):
+        component(15,0)
+    if max_rent and max_rent>0:
+        below=listing["rent"]<=max_rent
+        component(25,(0.6+0.4*(1-listing["rent"]/max_rent)) if below else 0,
+                  "Within your budget" if below else None)
+    if "distance_km" in listing:
+        distance=listing["distance_km"]
+        limit=radius_km or 10
+        component(25,max(0,1-distance/limit) if distance is not None else 0,
+                  f"{distance:.2f} km straight-line distance" if distance is not None else None)
+    if preferred:
+        overlap=preferred.intersection({a.lower() for a in listing["amenities"]})
+        component(15,len(overlap)/len(preferred),
+                  f"{len(overlap)} of {len(preferred)} preferred amenities" if overlap else None)
+    listing["match_score"]=round(points/total*100) if total else 0
+    listing["match_reasons"]=reasons
+
 @api.get("/listings")
 def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge=0), max_rent:int|None=Query(default=None,ge=0),
              room_type:str="",gender:str="",amenities:str="",available_only:bool=True,
              latitude:float|None=Query(default=None,ge=-90,le=90),longitude:float|None=Query(default=None,ge=-180,le=180),
-             radius_km:float|None=Query(default=None,gt=0,le=100),sort:str="recent"):
+             radius_km:float|None=Query(default=None,gt=0,le=100),sort:str="recent",
+             campus_id:str="",preferred_amenities:str=""):
+    campus=None
+    if campus_id:
+        campus=CAMPUSES.get(campus_id)
+        if not campus: raise HTTPException(404,"Campus not found")
+        if latitude is not None or longitude is not None:
+            raise HTTPException(422,"Choose a campus or enter coordinates, not both")
+        latitude,longitude=campus.latitude,campus.longitude
+        radius_km=radius_km or 5
+    if (latitude is None)!=(longitude is None) or (radius_km is not None and latitude is None):
+        raise HTTPException(422,"Radius search requires a campus or both coordinates")
+    if min_rent is not None and max_rent is not None and min_rent>max_rent:
+        raise HTTPException(422,"Minimum rent cannot exceed maximum rent")
     where=["l.status='active'"]
     params=[]
+    if campus and campus.is_demo: where.append("l.is_demo=1")
+    if campus and not campus.is_demo: where.append("l.is_demo=0")
     if available_only: where.append("l.available_beds>0")
     if search:
         like="%"+search.strip().lower()+"%"
@@ -111,10 +175,20 @@ def listings(search:str="", city:str="", min_rent:int|None=Query(default=None,ge
         required={x.strip().lower() for x in amenities.split(",")}
         result=[x for x in result if required.issubset({a.lower() for a in x["amenities"]})]
     if latitude is not None and longitude is not None:
+        nearby=[]
         for x in result:
-            x["distance_km"]=round(distance_km(latitude,longitude,x["latitude"],x["longitude"]),2) if x["latitude"] is not None else None
-        if radius_km is not None: result=[x for x in result if x["distance_km"] is not None and x["distance_km"]<=radius_km]
+            distance=distance_km(latitude,longitude,x["latitude"],x["longitude"]) if x["latitude"] is not None and x["longitude"] is not None else None
+            if radius_km is not None and (distance is None or distance>radius_km):
+                continue
+            x["distance_km"]=round(distance,2) if distance is not None else None
+            nearby.append(x)
+        result=nearby
         if sort=="distance": result.sort(key=lambda x:x["distance_km"] if x["distance_km"] is not None else float("inf"))
+    if sort=="match":
+        preferred={a.strip().lower() for a in (preferred_amenities or amenities).split(",") if a.strip()}
+        for x in result:
+            rank_match(x,max_rent,radius_km,preferred)
+        result.sort(key=lambda x:(-x["match_score"],x["rent"],x["id"]))
     return result
 
 @api.get("/listings/{listing_id}")
@@ -152,13 +226,17 @@ def update_listing(listing_id:int,data:dict,user=Depends(current_user)):
     with db() as conn:
         old=listing_get(conn,listing_id)
         if old["owner_id"]!=user["id"]: raise HTTPException(403,"You do not own this property")
+        if old["status"]=="suspended": raise HTTPException(403,"This listing is suspended pending moderation")
         merged={k:listing_out(old).get(k) for k in ListingInput.model_fields}
         merged.update({k:v for k,v in data.items() if k in ListingInput.model_fields})
         try: parsed=ListingInput.model_validate(merged)
         except Exception as exc: raise HTTPException(422,"Invalid listing details") from exc
         vals=listing_values(parsed)
         vals["verified"]=0
-        conn.execute("UPDATE listings SET "+",".join(f"{k}=?" for k in vals)+" WHERE id=?",[*vals.values(),listing_id])
+        row=conn.one("UPDATE listings SET "+",".join(f"{k}=?" for k in vals)+
+                     " WHERE id=? AND owner_id=? AND status<>'suspended' RETURNING id",
+                     [*vals.values(),listing_id,user["id"]])
+        if not row: raise HTTPException(403,"This listing is suspended pending moderation")
         return listing_out(listing_get(conn,listing_id))
 
 @api.delete("/listings/{listing_id}")
@@ -167,7 +245,10 @@ def delete_listing(listing_id:int,user=Depends(current_user)):
     with db() as conn:
         row=listing_get(conn,listing_id)
         if row["owner_id"]!=user["id"]: raise HTTPException(403,"You do not own this property")
-        conn.execute("UPDATE listings SET status='inactive',updated_at=? WHERE id=?",(now(),listing_id))
+        if row["status"]=="suspended": raise HTTPException(403,"This listing is suspended pending moderation")
+        updated=conn.one("UPDATE listings SET status='inactive',updated_at=? WHERE id=? AND owner_id=? AND status<>'suspended' RETURNING id",
+                         (now(),listing_id,user["id"]))
+        if not updated: raise HTTPException(403,"This listing is suspended pending moderation")
     return {"status":"inactive"}
 
 @api.post("/uploads",status_code=201)
@@ -181,10 +262,20 @@ async def upload(file:UploadFile=File(...),user=Depends(current_user)):
                 raise HTTPException(400,"Choose a JPEG, PNG or WEBP image below 24 megapixels")
             img.thumbnail((1600,1600))
             filename=uuid.uuid4().hex+".jpg"
-            img.convert("RGB").save(UPLOAD_DIR/filename,format="JPEG",quality=86,optimize=True)
+            output=io.BytesIO()
+            img.convert("RGB").save(output,format="JPEG",quality=86,optimize=True)
+            await asyncio.to_thread(store_image,filename,output.getvalue())
+    except ValueError as exc:
+        raise HTTPException(413,str(exc))
     except (UnidentifiedImageError,OSError,Image.DecompressionBombError):
         raise HTTPException(400,"Invalid image file")
     return {"url":"/uploads/"+filename}
+
+@app.get("/uploads/{filename}")
+def uploaded_photo(filename:str):
+    data=get_image(filename)
+    if data is None: raise HTTPException(404,"Image not found")
+    return Response(content=data,media_type="image/jpeg",headers={"Cache-Control":"public, max-age=31536000, immutable","X-Content-Type-Options":"nosniff"})
 
 @api.get("/favorites")
 def favorites(user=Depends(current_user)):
@@ -314,20 +405,74 @@ def report_listing(listing_id:int,data:ReportInput,user=Depends(current_user)):
                         VALUES(?,?,?,?,?) RETURNING id""",(listing_id,user["id"],data.reason,"open",now()))
     return {"id":row["id"],"status":"open"}
 
-@api.get("/admin/reports")
-def reports(user=Depends(current_user)):
-    require_role(user,"admin")
-    with db() as conn: return conn.all("SELECT * FROM reports ORDER BY id DESC")
+REPORT_QUERY="""SELECT r.*,l.title AS listing_title,l.status AS listing_status,u.name AS reporter_name
+                FROM reports r JOIN listings l ON l.id=r.listing_id JOIN users u ON u.id=r.reporter_id"""
 
-@api.patch("/admin/listings/{listing_id}")
-def moderate_listing(listing_id:int,data:dict,user=Depends(current_user)):
+@api.get("/admin/stats")
+def admin_stats(user=Depends(current_user)):
     require_role(user,"admin")
     with db() as conn:
-        listing_get(conn,listing_id)
-        if "verified" in data and isinstance(data["verified"],bool):
-            conn.execute("UPDATE listings SET verified=? WHERE id=?",(int(data["verified"]),listing_id))
-        if data.get("status") in ("active","inactive"):
-            conn.execute("UPDATE listings SET status=? WHERE id=?",(data["status"],listing_id))
+        result=conn.one("""SELECT COUNT(*) AS total_listings,
+            COALESCE(SUM(CASE WHEN status='active' THEN 1 ELSE 0 END),0) AS active_listings,
+            COALESCE(SUM(CASE WHEN status='inactive' THEN 1 ELSE 0 END),0) AS inactive_listings,
+            COALESCE(SUM(CASE WHEN status='suspended' THEN 1 ELSE 0 END),0) AS suspended_listings,
+            COALESCE(SUM(CASE WHEN verified=1 THEN 1 ELSE 0 END),0) AS verified_listings
+            FROM listings""")
+        result.update(conn.one("""SELECT COUNT(*) AS total_reports,
+            COALESCE(SUM(CASE WHEN status='open' THEN 1 ELSE 0 END),0) AS open_reports FROM reports"""))
+        result.update(conn.one("""SELECT
+            COALESCE(SUM(CASE WHEN role='owner' THEN 1 ELSE 0 END),0) AS owners,
+            COALESCE(SUM(CASE WHEN role='seeker' THEN 1 ELSE 0 END),0) AS seekers FROM users"""))
+        return result
+
+@api.get("/admin/listings")
+def admin_listings(search:str="",status:Literal["all","active","inactive","suspended"]="all",
+                   limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0),user=Depends(current_user)):
+    require_role(user,"admin")
+    where=["1=1"]; params=[]
+    if status!="all": where.append("l.status=?"); params.append(status)
+    if search.strip():
+        like="%"+search.strip().lower()+"%"
+        where.append("(LOWER(l.title) LIKE ? OR LOWER(l.locality) LIKE ? OR LOWER(l.city) LIKE ? OR LOWER(u.name) LIKE ?)")
+        params.extend([like]*4)
+    with db() as conn:
+        return [listing_out(x) for x in conn.all(LISTING_QUERY+" WHERE "+" AND ".join(where)+
+                " ORDER BY l.updated_at DESC,l.id DESC LIMIT ? OFFSET ?",[*params,limit,offset])]
+
+@api.get("/admin/reports")
+def reports(status:Literal["all","open","resolved","dismissed"]="all",
+            limit:int=Query(default=100,ge=1,le=500),offset:int=Query(default=0,ge=0),user=Depends(current_user)):
+    require_role(user,"admin")
+    where=" WHERE r.status=?" if status!="all" else ""
+    params=[status] if status!="all" else []
+    with db() as conn:
+        return conn.all(REPORT_QUERY+where+" ORDER BY r.id DESC LIMIT ? OFFSET ?",[*params,limit,offset])
+
+@api.patch("/admin/reports/{report_id}")
+def moderate_report(report_id:int,data:ReportModeration,user=Depends(current_user)):
+    require_role(user,"admin")
+    with db() as conn:
+        row=conn.one("UPDATE reports SET status=? WHERE id=? RETURNING id",(data.status,report_id))
+        if not row: raise HTTPException(404,"Report not found")
+        return conn.one(REPORT_QUERY+" WHERE r.id=?",(report_id,))
+
+@api.patch("/admin/listings/{listing_id}")
+def moderate_listing(listing_id:int,data:ListingModeration,user=Depends(current_user)):
+    require_role(user,"admin")
+    with db() as conn:
+        row=listing_get(conn,listing_id)
+        if data.verified and row["is_demo"]:
+            raise HTTPException(422,"Fictional demonstration listings cannot be verified")
+        if data.verified and (data.status or row["status"])=="suspended":
+            raise HTTPException(422,"Suspended listings cannot be verified")
+        changes={}
+        if data.verified is not None: changes["verified"]=int(data.verified)
+        if data.status is not None:
+            changes["status"]=data.status
+            if data.status=="suspended": changes["verified"]=0
+        changes["updated_at"]=now()
+        conn.execute("UPDATE listings SET "+",".join(f"{k}=?" for k in changes)+" WHERE id=?",
+                     [*changes.values(),listing_id])
         return listing_out(listing_get(conn,listing_id))
 
 app.include_router(api)

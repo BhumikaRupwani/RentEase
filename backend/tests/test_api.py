@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
@@ -25,6 +26,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from PIL import Image
 from backend.main import app
+from backend.bootstrap import bootstrap_admin
+from backend.campuses import load_campuses
 
 class ApiTests(unittest.TestCase):
     @classmethod
@@ -34,6 +37,12 @@ class ApiTests(unittest.TestCase):
         cls.owner=cls.signup("Alice", "owner")
         cls.seeker=cls.signup("Bob", "seeker")
         cls.outsider=cls.signup("Chris","owner")
+        with patch.dict(os.environ, {"BOOTSTRAP_ADMIN_EMAIL":"admin@test.example",
+                                    "BOOTSTRAP_ADMIN_PASSWORD":"TestBootstrap123!"}):
+            assert bootstrap_admin()
+        result=cls.client.post("/api/v1/auth/login",json={"email":"admin@test.example","password":"TestBootstrap123!"})
+        assert result.status_code==200,result.text
+        cls.admin={"Authorization":"Bearer "+result.json()["access_token"]}
         cls.listing={
             "title":"Test furnished room","description":"Bright private room with Wi-Fi",
             "city":"Test City","locality":"Campus","address":"123 Example",
@@ -51,6 +60,104 @@ class ApiTests(unittest.TestCase):
         response=cls.client.post("/api/v1/auth/register",json={"name":name,"email":name+"@test.example","password":"Password123!","role":role})
         assert response.status_code==201,response.text
         return {"Authorization":"Bearer "+response.json()["access_token"]}
+
+    def test_admin_moderation_and_roles(self):
+        c=self.client
+        for path in ("/api/v1/admin/stats","/api/v1/admin/listings","/api/v1/admin/reports"):
+            self.assertEqual(c.get(path).status_code,401)
+            self.assertEqual(c.get(path,headers=self.owner).status_code,403)
+            self.assertEqual(c.get(path,headers=self.seeker).status_code,403)
+            self.assertEqual(c.get(path,headers=self.admin).status_code,200)
+        r=c.post("/api/v1/listings",json={**self.listing,"title":"Moderation test rental","city":"Moderation City"},headers=self.outsider)
+        self.assertEqual(r.status_code,201,r.text); lid=r.json()["id"]
+        path=f"/api/v1/admin/listings/{lid}"
+        self.assertEqual(c.patch(path,json={"verified":True},headers=self.outsider).status_code,403)
+        self.assertEqual(c.patch(path,json={"verified":True},headers=self.admin).json()["verified"],True)
+        self.assertEqual(c.patch(path,json={"status":"invalid"},headers=self.admin).status_code,422)
+        self.assertEqual(c.patch(path,json={},headers=self.admin).status_code,422)
+        self.assertEqual(c.post(f"/api/v1/listings/{lid}/reports",json={"reason":"     "},headers=self.seeker).status_code,422)
+        report=c.post(f"/api/v1/listings/{lid}/reports",json={"reason":"Testing moderation review"},headers=self.seeker)
+        self.assertEqual(report.status_code,201,report.text); rid=report.json()["id"]
+        stats=c.get("/api/v1/admin/stats",headers=self.admin).json()
+        self.assertGreaterEqual(stats["open_reports"],1)
+        reports=c.get("/api/v1/admin/reports",params={"status":"open"},headers=self.admin).json()
+        found=next(x for x in reports if x["id"]==rid)
+        self.assertEqual(found["listing_title"],"Moderation test rental")
+        self.assertEqual(found["reporter_name"],"Bob")
+        suspended=c.patch(path,json={"status":"suspended"},headers=self.admin).json()
+        self.assertEqual(suspended["status"],"suspended"); self.assertFalse(suspended["verified"])
+        self.assertEqual(c.patch(path,json={"verified":True},headers=self.admin).status_code,422)
+        self.assertEqual(c.get(f"/api/v1/listings/{lid}").status_code,404)
+        self.assertNotIn(lid,[x["id"] for x in c.get("/api/v1/listings").json()])
+        self.assertEqual(c.patch(f"/api/v1/listings/{lid}",json={"status":"active"},headers=self.outsider).status_code,403)
+        self.assertEqual(c.delete(f"/api/v1/listings/{lid}",headers=self.outsider).status_code,403)
+        admin_rows=c.get("/api/v1/admin/listings",params={"status":"suspended","search":"Moderation"},headers=self.admin).json()
+        self.assertEqual([x["id"] for x in admin_rows],[lid])
+        report_path=f"/api/v1/admin/reports/{rid}"
+        self.assertEqual(c.patch(report_path,json={"status":"resolved"},headers=self.seeker).status_code,403)
+        self.assertEqual(c.patch(report_path,json={"status":"resolved"},headers=self.admin).json()["status"],"resolved")
+        self.assertEqual(c.patch(report_path,json={"status":"dismissed"},headers=self.admin).json()["status"],"dismissed")
+        self.assertEqual(c.patch(report_path,json={"status":"open"},headers=self.admin).json()["status"],"open")
+        self.assertEqual(c.patch(report_path,json={"status":"resolved"},headers=self.admin).json()["status"],"resolved")
+        self.assertEqual(c.patch(path,json={"status":"active"},headers=self.admin).json()["status"],"active")
+        self.assertEqual(c.get(f"/api/v1/listings/{lid}").status_code,200)
+
+    def test_campus_search_and_explainable_match(self):
+        c=self.client
+        campuses=c.get("/api/v1/campuses").json()
+        self.assertIn("vnit-nagpur",[x["id"] for x in campuses if not x["is_demo"]])
+        demo=next(x for x in campuses if x["id"]=="demo-central")
+        self.assertTrue(demo["is_demo"])
+        results=c.get("/api/v1/listings",params={"campus_id":demo["id"],"radius_km":1,"sort":"distance"}).json()
+        self.assertTrue(results)
+        self.assertTrue(all(x["is_demo"] and x["distance_km"]<=1 for x in results))
+        self.assertEqual([x["distance_km"] for x in results],sorted(x["distance_km"] for x in results))
+        self.assertEqual(c.get("/api/v1/listings",params={"campus_id":"unknown"}).status_code,404)
+        self.assertEqual(c.get("/api/v1/listings",params={"radius_km":2}).status_code,422)
+        self.assertEqual(c.get("/api/v1/listings",params={"campus_id":demo["id"],"latitude":21.1,"longitude":79.1}).status_code,422)
+        rows=c.get("/api/v1/listings",params={"campus_id":demo["id"],"radius_km":5,"max_rent":7000,
+                   "preferred_amenities":"Wi-Fi,Laundry","sort":"match"}).json()
+        self.assertTrue(rows)
+        self.assertEqual([x["match_score"] for x in rows],sorted((x["match_score"] for x in rows),reverse=True))
+        self.assertTrue(all(0<=x["match_score"]<=100 and x["rent"]<=7000 and x["match_reasons"] for x in rows))
+        self.assertTrue(any("Within your budget" in x["match_reasons"] for x in rows))
+        self.assertEqual(c.patch(f"/api/v1/admin/listings/{rows[0]['id']}",json={"verified":True},headers=self.admin).status_code,422)
+        real=c.post("/api/v1/listings",json={**self.listing,"title":"Campus reference test rental","city":"Nagpur",
+                    "latitude":21.12628,"longitude":79.05106},headers=self.outsider).json()
+        real_results=c.get("/api/v1/listings",params={"campus_id":"vnit-nagpur","radius_km":1,"sort":"distance"}).json()
+        self.assertIn(real["id"],[x["id"] for x in real_results])
+        self.assertTrue(all(not x["is_demo"] for x in real_results))
+
+    def test_campus_configuration(self):
+        with patch.dict(os.environ,{"CAMPUSES_JSON":'[{"id":"custom","name":"Custom College","city":"Test City","latitude":21.1,"longitude":79.1}]'}):
+            configured=load_campuses(False)
+            self.assertIn("custom",configured)
+            self.assertIn("vnit-nagpur",configured)
+            self.assertNotIn("demo-central",configured)
+        with patch.dict(os.environ,{"CAMPUSES_JSON":'[{ "id":"x" }]'}):
+            with self.assertRaises(RuntimeError): load_campuses(True)
+
+    def test_bootstrap_admin_privilege_protection(self):
+        c=self.client
+        with patch.dict(os.environ,{"BOOTSTRAP_ADMIN_EMAIL":"admin@test.example",
+                                    "BOOTSTRAP_ADMIN_PASSWORD":"ChangedPassword123!"}):
+            self.assertFalse(bootstrap_admin())
+        self.assertEqual(c.post("/api/v1/auth/login",json={"email":"admin@test.example","password":"ChangedPassword123!"}).status_code,401)
+        self.assertEqual(c.post("/api/v1/auth/login",json={"email":"admin@test.example","password":"TestBootstrap123!"}).json()["user"]["role"],"admin")
+        with patch.dict(os.environ,{"BOOTSTRAP_ADMIN_EMAIL":"bob@test.example",
+                                    "BOOTSTRAP_ADMIN_PASSWORD":"TestBootstrap123!"}):
+            with self.assertRaises(RuntimeError): bootstrap_admin()
+        self.assertEqual(c.get("/api/v1/auth/me",headers=self.seeker).json()["role"],"seeker")
+        with patch.dict(os.environ,{"BOOTSTRAP_ADMIN_EMAIL":"newadmin@test.example","BOOTSTRAP_ADMIN_PASSWORD":"short"}):
+            with self.assertRaises(RuntimeError): bootstrap_admin()
+
+    def test_auth_throttling(self):
+        c=self.client
+        for _ in range(8):
+            self.assertEqual(c.post("/api/v1/auth/login",json={"email":"rate-limit@test.example","password":"not-real"}).status_code,401)
+        response=c.post("/api/v1/auth/login",json={"email":"rate-limit@test.example","password":"not-real"})
+        self.assertEqual(response.status_code,429)
+        self.assertGreater(int(response.headers["Retry-After"]),0)
 
     def test_auth(self):
         c=self.client
@@ -127,12 +234,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.post("/api/v1/uploads",files={"file":("fake.jpg",b"bad image","image/jpeg")},headers=self.owner).status_code,400)
         r=c.post("/api/v1/uploads",files=f,headers=self.owner)
         self.assertEqual(r.status_code,201,r.text)
-        self.assertEqual(c.get(r.json()["url"]).status_code,200)
+        image=c.get(r.json()["url"])
+        self.assertEqual(image.status_code,200)
+        self.assertEqual(image.headers["content-type"],"image/jpeg")
+        self.assertTrue(image.content.startswith(b"\xff\xd8"))
+        self.assertEqual(c.get("/uploads/not-found.jpg").status_code,404)
+        from backend.media import get_image
+        self.assertEqual(get_image(r.json()["url"].rsplit("/",1)[1]),image.content)
     def test_demo_and_report(self):
         c=self.client
         r=c.post("/api/v1/auth/login",json={"email":"student@example.com","password":"DemoPass123!"})
         self.assertEqual(r.status_code,200,r.text)
-        self.assertTrue(c.get("/api/v1/listings",params={"city":"Nagpur"}).json()[0]["is_demo"])
+        self.assertTrue(any(x["is_demo"] for x in c.get("/api/v1/listings",params={"city":"Nagpur"}).json()))
         self.assertEqual(c.post(f"/api/v1/listings/{self.lid}/reports",json={"reason":"Testing report"},headers=self.seeker).status_code,201)
         self.assertEqual(c.get("/api/v1/admin/reports",headers=self.owner).status_code,403)
 

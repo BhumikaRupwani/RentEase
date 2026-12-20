@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import re
 
 class Register(BaseModel):
@@ -85,3 +85,24 @@ class VisitStatus(BaseModel):
 
 class ReportInput(BaseModel):
     reason: str = Field(min_length=5,max_length=1000)
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls,v):
+        v=v.strip()
+        if len(v)<5: raise ValueError("Provide a report reason")
+        return v
+
+
+class ListingModeration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verified: bool | None = None
+    status: Literal["active","inactive","suspended"] | None = None
+    @model_validator(mode="after")
+    def at_least_one_change(self):
+        if self.verified is None and self.status is None:
+            raise ValueError("Provide a verification or status change")
+        return self
+
+class ReportModeration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["open","resolved","dismissed"]

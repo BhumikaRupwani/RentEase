@@ -1,5 +1,5 @@
-export type User={id:number;name:string;email:string;role:'seeker'|'owner'}
-export type Listing={id:number;owner_id:number;owner_name:string;title:string;description:string;city:string;locality:string;address:string;rent:number;deposit:number;room_type:string;gender:string;available_beds:number;amenities:string[];photos:string[];latitude:number|null;longitude:number|null;updated_at:string;verified:boolean;is_demo:boolean;status:string}
+export type User={id:number;name:string;email:string;role:'seeker'|'owner'|'admin'}
+export type Listing={id:number;owner_id:number;owner_name:string;title:string;description:string;city:string;locality:string;address:string;rent:number;deposit:number;room_type:string;gender:string;available_beds:number;amenities:string[];photos:string[];latitude:number|null;longitude:number|null;updated_at:string;verified:boolean;is_demo:boolean;status:string;distance_km?:number|null;match_score?:number;match_reasons?:string[]}
 export type Conversation={id:number;listing_id:number;listing_title:string;other_name:string;last_message:string|null;updated_at:string}
 export type Message={id:number;conversation_id:number;sender_id:number;sender_name:string;body:string;created_at:string}
 export type Visit={id:number;listing_id:number;listing_title:string;seeker_name:string;owner_name:string;scheduled_at:string;note:string;status:string;created_at:string}
@@ -14,3 +14,7 @@ export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
 }
 export const money=(n:number)=>'₹'+n.toLocaleString('en-IN');
 export const formatDate=(s:string)=>new Date(s).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});
+
+export type Campus={id:string;name:string;city:string;latitude:number;longitude:number;is_demo:boolean}
+export type AdminStats={total_listings:number;active_listings:number;inactive_listings:number;suspended_listings:number;verified_listings:number;open_reports:number;total_reports:number;owners:number;seekers:number}
+export type AdminReport={id:number;listing_id:number;reporter_id:number;reason:string;status:'open'|'resolved'|'dismissed';created_at:string;listing_title:string;reporter_name:string;listing_status:string}

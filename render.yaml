@@ -1,0 +1,32 @@
+# Free, temporary portfolio/demo deployment. Render Free Postgres expires
+# after 30 days; use a durable external PostgreSQL service for long-term hosting.
+services:
+  - type: web
+    name: rentease-bhumika
+    runtime: docker
+    repo: https://github.com/BhumikaRupwani/RentEase
+    branch: main
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: checksPass
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DEMO_SEED
+        value: "false"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rentease-bhumika-db
+          property: connectionString
+
+databases:
+  - name: rentease-bhumika-db
+    databaseName: rentease
+    region: singapore
+    plan: free
+    ipAllowList: []

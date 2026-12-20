@@ -12,7 +12,7 @@ RentEase brings room seekers and property owners together through searchable lis
 - FastAPI REST API with JWT authentication and server-side role checks
 - PostgreSQL for persistent relational data; SQLite fallback for local development
 - Leaflet and OpenStreetMap for listing locations
-- Local image uploads for the MVP; use durable storage for a public deployment
+- PostgreSQL-backed photo storage with a configurable quota; object storage is recommended for larger installations
 - Docker Compose, GitHub Actions build and test workflow
 
 ## Quick start (development)
@@ -49,7 +49,7 @@ printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
 docker compose up --build
 ```
 
-Open http://localhost:8000. Both the database and uploaded photos have persistent Docker volumes. This Compose configuration is for a local demonstration, not an internet-facing production configuration.
+Open http://localhost:8000. Database records and newly uploaded photos persist in the PostgreSQL volume. This Compose configuration is for a local demonstration, not an internet-facing production configuration.
 
 ## Demo accounts
 
@@ -76,7 +76,15 @@ compose.yaml    Local web application + PostgreSQL
 
 ## Administrator setup
 
-The API includes role-protected moderation endpoints. Create an administrator interactively with `python -m backend.create_admin` against the intended database; no administrator credentials are preconfigured. A full web moderation dashboard is not yet included.
+The API includes role-protected moderation endpoints. Create an administrator interactively with `python -m backend.create_admin` against the intended database; no administrator credentials are preconfigured. Sign in with the administrator account to open the dashboard. Review user reports, mark reports resolved or dismissed, and suspend or restore a listing. Demonstration listings cannot be marked verified. Verification is only an administrative flag, not an automatic identity or safety guarantee.
+
+For hosts without interactive shell access, securely set `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` (minimum 12 characters), optionally `BOOTSTRAP_ADMIN_NAME`, before startup. The startup process creates a new admin only and never elevates existing accounts or resets passwords. Remove the bootstrap values from the host environment once the administrator exists.
+
+## Campus-based discovery and smart matching
+
+The college-search feature ranks and filters listings using estimated straight-line distance from a campus reference point. VNIT and RTMNU reference points are approximate campus-area centers derived from public OpenStreetMap data ([VNIT way 27054439](https://www.openstreetmap.org/way/27054439), [RTMNU way 27060028](https://www.openstreetmap.org/way/27060028)); they do not imply institution endorsement. Map data © OpenStreetMap contributors. Demo campuses and properties are clearly marked and only seeded in development. Configure additional legitimate campus locations through `CAMPUSES_JSON` using a JSON array of objects with `id`, `name`, `city`, `latitude`, and `longitude`. Do not invent coordinates.
+
+Smart matches use explainable, deterministic preferences (budget, amenities, distance and update freshness); the score is a heuristic, not a trained ML model or a guarantee of suitability. Actual commute routes and travel times are not calculated.
 
 ## Test
 
@@ -86,18 +94,20 @@ python -m pytest backend/tests -q
 cd frontend && npm ci && npm run build
 ```
 
-Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `python tests/browser_smoke.py` from the repository root. Do not run it against real property or user data.
+Browser smoke test (requires an isolated seeded server): install `playwright`, run `python -m playwright install chromium` and execute `./scripts/browser-tests.sh` from the repository root after building the frontend. The script launches fresh demo servers and exercises both V0.1 and V0.2 journeys. Do not run it against real property or user data.
 
 ## Deployment
 
-The container serves the compiled frontend and REST API from one origin (the app entry point is `deploy.main:app`). Configure `DATABASE_URL`, a unique `JWT_SECRET`, `ENVIRONMENT=production`, `DEMO_SEED=false` and a persistent `UPLOAD_DIR`. Use a managed PostgreSQL database or self-hosted PostgreSQL with private networking, TLS for public traffic and durable media storage. Never commit connection credentials.
+The container serves the compiled frontend and REST API from one origin (the app entry point is `deploy.main:app`). Configure `DATABASE_URL`, a unique `JWT_SECRET`, `ENVIRONMENT=production`, `DEMO_SEED=false`. Production requires PostgreSQL. New image bytes persist in the database rather than the web service filesystem; an optional `MEDIA_QUOTA_BYTES` cap defaults to 200 MiB. Use private networking, TLS for public traffic, backups and object storage as the product grows. Never commit connection credentials.
 
-A public deployment has not been authorized against a verified Bhumika-owned account. The source and configuration can be uploaded to her own repository after verifying ownership.
+The [Render Blueprint](render.yaml) specifies a **temporary free portfolio deployment**, including a Singapore-region web service and PostgreSQL database, a platform-generated JWT secret and automated deploys after passing checks. A Render Free Postgres database expires after 30 days and has no managed backups; a free web service spins down after inactivity. Review [Render's free plan limits](https://render.com/docs/free) before applying. Do not use the temporary database for real tenant information; arrange a durable PostgreSQL service and backups before its expiration. The app runs with DEMO_SEED=false in production and starts with no demo users or fake available rooms.
+
+To deploy: open [Render Blueprint setup](https://dashboard.render.com/blueprint/new?repo=https://github.com/BhumikaRupwani/RentEase) from the owner’s Render account, review both compute plans (Free), and apply. Review the health endpoint `/api/v1/health` after deployment. Do not apply against an unrelated workspace. For longer-term hosting, use managed external PostgreSQL and set `DATABASE_URL` securely, rather than creating Render's expiring database. No cloud resources are created by this repository alone.
 
 ## Product scope
 
 MVP: registration/login, owner and seeker workflows, listing management, multiple photos, search and filtering, maps, saved rooms, private conversations, visit requests and vacancy management.
 
-Before a genuine public launch: verified owner identity, administrator interface and operational moderation workflows; report review and blocking controls; stronger rate limiting and abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; stable media hosting; accessibility and security review. AI recommendations, roommate matching, advanced search, college-distance calculations and notifications should be implemented against real requirements and legitimate data.
+V0.2 adds campus radius/distance search, explainable recommendation scores, admin reporting/moderation, map-picked listing locations, database-backed photos, and fixed-window authentication throttling. Before a genuine public launch: verified owner identity and operational moderation; blocking controls and stronger abuse prevention; privacy policy and consent; password reset/email verification; backup and monitoring; object storage for scale; accessibility and security review. Roommate matching and additional notifications remain future work.
 
 No real properties, tenants, reviews or verification claims are implied by the sample data.
