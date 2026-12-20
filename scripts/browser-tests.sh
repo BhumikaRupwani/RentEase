@@ -30,3 +30,4 @@ run_smoke tests/browser_v2_smoke.py
 run_smoke tests/browser_v3_smoke.py
 run_smoke tests/browser_v4_smoke.py
 run_smoke tests/browser_v1_smoke.py
+run_smoke tests/browser_owner_entry_smoke.py
